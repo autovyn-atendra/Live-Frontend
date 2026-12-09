@@ -152,6 +152,7 @@ export default function RpaMasterHubPage() {
   const [dmsElapsed, setDmsElapsed] = useState<number>(0);
   const [dmsFullscreen, setDmsFullscreen] = useState<boolean>(false);
   const [dmsActiveServer, setDmsActiveServer] = useState<string>("");
+  const [dmsServerProgress, setDmsServerProgress] = useState<{ index: number; total: number }>({ index: 1, total: 1 });
   const [dmsScreenSrc, setDmsScreenSrc] = useState<string | null>(null);
   const [isCopiedLog, setIsCopiedLog] = useState<boolean>(false);
   const [showScreenView, setShowScreenView] = useState<boolean>(true);
@@ -159,6 +160,7 @@ export default function RpaMasterHubPage() {
   const dmsTimerRef = React.useRef<any>(null);
   const dmsScreenPollRef = React.useRef<any>(null);
   const dmsStreamEndedRef = React.useRef<boolean>(false);
+  const lastSseFrameAtRef = React.useRef<number>(0);
   const logTerminalRef = React.useRef<HTMLDivElement | null>(null);
 
   const cleanupDmsStream = () => {
@@ -178,30 +180,36 @@ export default function RpaMasterHubPage() {
   };
 
   const pollLatestScreenFrame = () => {
+    // Skip HTTP fallback polling while SSE live frames are arriving directly
+    if (Date.now() - lastSseFrameAtRef.current < 3000) return;
     const url = `${baseUrl}/api/rpa/dms/latest-screen?t=${Date.now()}`;
     const img = new window.Image();
     img.onload = () => {
-      if (img.naturalWidth > 0) {
+      if (img.naturalWidth > 0 && Date.now() - lastSseFrameAtRef.current >= 3000) {
         setDmsScreenSrc(url);
       }
     };
-    img.onerror = () => {
-      // 204 or transient error: keep showing the last valid frame without flicker
-    };
+    img.onerror = () => {};
     img.src = url;
   };
 
   const handleLaunchDmsStream = (overrideShortcut?: string) => {
-    const targetShortcut =
-      overrideShortcut ||
-      schedulerParams.dmsShortcut ||
-      servers.find((s) => s.is_dms_active)?.shortcut_name ||
-      "unicorn.rdp";
+    const requestedTarget = overrideShortcut || schedulerParams.dmsShortcut || "ALL_ACTIVE_DMS_SERVERS";
+    const activeDmsCount = servers.filter((s) => s.is_active && s.is_dms_active).length;
 
     cleanupDmsStream();
     dmsStreamEndedRef.current = false;
+    lastSseFrameAtRef.current = 0;
 
-    setDmsActiveServer(targetShortcut);
+    setDmsActiveServer(
+      requestedTarget === "ALL_ACTIVE_DMS_SERVERS"
+        ? `All Active DMS (${activeDmsCount})`
+        : requestedTarget
+    );
+    setDmsServerProgress({
+      index: 1,
+      total: requestedTarget === "ALL_ACTIVE_DMS_SERVERS" ? Math.max(1, activeDmsCount) : 1,
+    });
     setIsDmsModalOpen(true);
     setIsDmsRunning(true);
     setDmsCompleted(false);
@@ -209,7 +217,13 @@ export default function RpaMasterHubPage() {
     setDmsStep(1);
     setDmsStepTitle("RDP & Session Init");
     setDmsStepDetail("Connecting to FreeRDP session & preparing Xvfb display...");
-    setDmsLogs([`⚡ [LIVE STREAM] Initializing live DMS pipeline for server: ${targetShortcut}`]);
+    setDmsLogs([
+      `⚡ [LIVE STREAM] Initializing live DMS pipeline for: ${
+        requestedTarget === "ALL_ACTIVE_DMS_SERVERS"
+          ? `All Active DMS Servers (${activeDmsCount})`
+          : requestedTarget
+      }`,
+    ]);
     setDmsElapsed(0);
     setDmsScreenSrc(null);
 
@@ -217,11 +231,10 @@ export default function RpaMasterHubPage() {
       setDmsElapsed((prev) => prev + 1);
     }, 1000);
 
-    // Poll every 1.5s via offscreen preload so 204/empty responses never cause flicker
-    pollLatestScreenFrame();
-    dmsScreenPollRef.current = setInterval(pollLatestScreenFrame, 1500);
+    // Light fallback check every 3s only if SSE frames haven't pushed yet
+    dmsScreenPollRef.current = setInterval(pollLatestScreenFrame, 3000);
 
-    const streamUrl = `${baseUrl}/api/rpa/dms/live-stream?shortcut=${encodeURIComponent(targetShortcut)}&compcode=${encodeURIComponent(compCode)}`;
+    const streamUrl = `${baseUrl}/api/rpa/dms/live-stream?shortcut=${encodeURIComponent(requestedTarget)}&compcode=${encodeURIComponent(compCode)}`;
     const es = new EventSource(streamUrl);
     dmsEventSourceRef.current = es;
 
@@ -234,6 +247,24 @@ export default function RpaMasterHubPage() {
         const data = JSON.parse(event.data);
         const evtType = data.type;
 
+        if (evtType === "frame" && data.image) {
+          lastSseFrameAtRef.current = Date.now();
+          setDmsScreenSrc(data.image);
+          return;
+        }
+
+        if (evtType === "server") {
+          setDmsActiveServer(data.shortcut || data.serverName || "DMS Server");
+          setDmsServerProgress({
+            index: data.serverIndex || 1,
+            total: data.totalServers || 1,
+          });
+          setDmsStep(1);
+          setDmsStepTitle("RDP & Session Init");
+          setDmsStepDetail(`Starting Server ${data.serverIndex || 1}/${data.totalServers || 1}: ${data.serverName || data.shortcut}`);
+          return;
+        }
+
         if (evtType === "log" || (!evtType && (data.log || data.message))) {
           const line = data.message || data.log;
           if (line) {
@@ -243,18 +274,20 @@ export default function RpaMasterHubPage() {
           if (data.title) setDmsStepTitle(data.title);
           if (data.detail) setDmsStepDetail(data.detail);
         } else if (evtType === "step") {
-          if (data.step) setDmsStep((prev) => Math.max(prev, data.step));
+          if (data.reset) {
+            setDmsStep(data.step || 1);
+          } else if (data.step) {
+            setDmsStep((prev) => Math.max(prev, data.step));
+          }
           if (data.title) setDmsStepTitle(data.title);
           if (data.detail) setDmsStepDetail(data.detail);
-          pollLatestScreenFrame();
         } else if (evtType === "complete" || (data.completed && data.success !== false)) {
           dmsStreamEndedRef.current = true;
           setDmsCompleted(true);
           setDmsStep(4);
           setDmsStepTitle("DMS Sync Automation Completed Successfully!");
-          setDmsStepDetail(data.message || "All master databases synced.");
+          setDmsStepDetail(data.message || "All active DMS databases synced.");
           setDmsLogs((prev) => [...prev, `🎉 [COMPLETED] ${data.message || "DMS Sync Automation Completed!"}`]);
-          pollLatestScreenFrame();
           cleanupDmsStream();
           fetchServers();
         } else if (evtType === "error" || (data.completed && data.success === false)) {
@@ -262,7 +295,6 @@ export default function RpaMasterHubPage() {
           const errMsg = data.message || data.error || "An error occurred during DMS stream.";
           setDmsError(errMsg);
           setDmsLogs((prev) => [...prev, `❌ [ERROR] ${errMsg}`]);
-          pollLatestScreenFrame();
           cleanupDmsStream();
           fetchServers();
         }
@@ -1312,54 +1344,58 @@ export default function RpaMasterHubPage() {
                 <span className="relative flex h-3 w-3">
                   {isDmsRunning ? (
                     <>
-                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75"></span>
-                      <span className="relative inline-flex rounded-full h-3 w-3 bg-red-500"></span>
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#F87171] opacity-75"></span>
+                      <span className="relative inline-flex rounded-full h-3 w-3 bg-[#EF4444]"></span>
                     </>
                   ) : dmsCompleted ? (
-                    <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-500"></span>
+                    <span className="relative inline-flex rounded-full h-3 w-3 bg-[#10B981]"></span>
                   ) : (
-                    <span className="relative inline-flex rounded-full h-3 w-3 bg-amber-500"></span>
+                    <span className="relative inline-flex rounded-full h-3 w-3 bg-[#F59E0B]"></span>
                   )}
                 </span>
                 <span className="font-extrabold text-sm tracking-wide text-white uppercase flex items-center gap-1.5">
-                  <Radio className="w-4 h-4 text-purple-400" />
+                  <Radio className="w-4 h-4 text-[#C084FC]" />
                   DMS Live Screencast
                 </span>
               </div>
 
               <div className="hidden sm:flex items-center gap-2 text-xs bg-[#1F2937] px-2.5 py-1 rounded-md border border-[#374151]">
-                <Server className="w-3.5 h-3.5 text-purple-400" />
-                <span className="font-mono text-purple-200">{dmsActiveServer || "Active Server"}</span>
+                <Server className="w-3.5 h-3.5 text-[#C084FC]" />
+                <span className="font-mono text-[#E9D5FF]">
+                  {dmsServerProgress.total > 1
+                    ? `[${dmsServerProgress.index}/${dmsServerProgress.total}] ${dmsActiveServer}`
+                    : dmsActiveServer || "Active Server"}
+                </span>
               </div>
 
               {isDmsRunning && (
-                <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30 animate-pulse">
+                <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#9333EA]/25 text-[#D8B4FE] border border-[#A855F7]/40 animate-pulse">
                   SYNCING LIVE
                 </span>
               )}
             </div>
 
             <div className="flex items-center gap-2">
-              <div className="flex items-center gap-1.5 text-xs font-mono bg-black/50 px-2.5 py-1 rounded-md border border-gray-800 text-gray-300">
-                <Clock className="w-3.5 h-3.5 text-amber-400" />
+              <div className="flex items-center gap-1.5 text-xs font-mono bg-[#030712]/70 px-2.5 py-1 rounded-md border border-[#1F2937] text-[#D1D5DB]">
+                <Clock className="w-3.5 h-3.5 text-[#FBBF24]" />
                 <span>{formatElapsed(dmsElapsed)}</span>
               </div>
 
               <Button
                 size="sm"
                 variant="outline"
-                className="h-8 px-2.5 text-xs bg-[#1E293B] hover:bg-[#334155] border-[#334155] text-gray-200"
+                className="h-8 px-2.5 text-xs bg-[#1E293B] hover:bg-[#334155] border-[#334155] text-[#E5E7EB]"
                 onClick={() => setShowScreenView(!showScreenView)}
                 title={showScreenView ? "Focus on Logs Only" : "Show Remote Screencast"}
               >
-                <Monitor className="w-3.5 h-3.5 mr-1 text-cyan-400" />
+                <Monitor className="w-3.5 h-3.5 mr-1 text-[#22D3EE]" />
                 {showScreenView ? "Hide Screen" : "Show Screen"}
               </Button>
 
               <Button
                 size="sm"
                 variant="outline"
-                className="h-8 w-8 p-0 bg-[#1E293B] hover:bg-[#334155] border-[#334155] text-gray-200"
+                className="h-8 w-8 p-0 bg-[#1E293B] hover:bg-[#334155] border-[#334155] text-[#E5E7EB]"
                 onClick={() => setDmsFullscreen(!dmsFullscreen)}
                 title={dmsFullscreen ? "Exit Fullscreen" : "Fullscreen"}
               >
@@ -1369,7 +1405,7 @@ export default function RpaMasterHubPage() {
               <Button
                 size="sm"
                 variant="outline"
-                className="h-8 w-8 p-0 bg-[#1E293B] hover:bg-red-900/40 border-[#334155] text-gray-200 hover:text-red-300"
+                className="h-8 w-8 p-0 bg-[#1E293B] hover:bg-[#7F1D1D]/50 border-[#334155] text-[#E5E7EB] hover:text-[#FCA5A5]"
                 onClick={() => {
                   cleanupDmsStream();
                   setIsDmsModalOpen(false);
@@ -1397,19 +1433,19 @@ export default function RpaMasterHubPage() {
                     key={s.no}
                     className={`flex items-center gap-2 p-2 rounded-lg border transition-all ${
                       isPassed
-                        ? "bg-emerald-950/40 border-emerald-800/60 text-emerald-300"
+                        ? "bg-[#064E3B]/40 border-[#065F46] text-[#6EE7B7]"
                         : isCurrent
-                        ? "bg-purple-950/50 border-purple-600/80 text-purple-200 ring-1 ring-purple-500/50"
-                        : "bg-[#1E293B]/40 border-gray-800 text-gray-500"
+                        ? "bg-[#581C87]/40 border-[#9333EA] text-[#E9D5FF]"
+                        : "bg-[#1E293B]/40 border-[#1F2937] text-[#6B7280]"
                     }`}
                   >
                     <div
-                      className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold ${
+                      className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0 ${
                         isPassed
-                          ? "bg-emerald-500 text-black"
+                          ? "bg-[#10B981] text-[#000000]"
                           : isCurrent
-                          ? "bg-purple-500 text-white animate-pulse"
-                          : "bg-gray-800 text-gray-400"
+                          ? "bg-[#A855F7] text-white animate-pulse"
+                          : "bg-[#1F2937] text-[#9CA3AF]"
                       }`}
                     >
                       {isPassed ? <Check className="w-3 h-3 stroke-[3]" /> : s.no}
@@ -1423,25 +1459,25 @@ export default function RpaMasterHubPage() {
             {/* Current Step Status Line */}
             <div className="flex items-center justify-between text-xs pt-1 border-t border-[#1E293B]">
               <div className="flex items-center gap-2 truncate">
-                <span className="text-purple-400 font-bold uppercase tracking-wider text-[11px]">
+                <span className="text-[#C084FC] font-bold uppercase tracking-wider text-[11px]">
                   {dmsCompleted ? "COMPLETED" : `STEP ${dmsStep || 1} IN PROGRESS:`}
                 </span>
-                <span className="text-gray-200 font-medium truncate">{dmsStepTitle || "Waiting for stream..."}</span>
+                <span className="text-[#E5E7EB] font-medium truncate">{dmsStepTitle || "Waiting for stream..."}</span>
                 {dmsStepDetail && (
-                  <span className="hidden md:inline text-gray-400 text-[11px] truncate">({dmsStepDetail})</span>
+                  <span className="hidden md:inline text-[#9CA3AF] text-[11px] truncate">({dmsStepDetail})</span>
                 )}
               </div>
 
               {dmsError ? (
-                <span className="text-red-400 font-bold flex items-center gap-1 text-[11px]">
+                <span className="text-[#F87171] font-bold flex items-center gap-1 text-[11px]">
                   <AlertCircle className="w-3.5 h-3.5" /> ERROR DETECTED
                 </span>
               ) : isDmsRunning ? (
-                <span className="text-cyan-400 font-mono text-[11px] flex items-center gap-1">
+                <span className="text-[#22D3EE] font-mono text-[11px] flex items-center gap-1">
                   <RefreshCw className="w-3 h-3 animate-spin" /> RUNNING
                 </span>
               ) : (
-                <span className="text-emerald-400 font-semibold text-[11px]">READY</span>
+                <span className="text-[#34D399] font-semibold text-[11px]">READY</span>
               )}
             </div>
           </div>
@@ -1451,37 +1487,37 @@ export default function RpaMasterHubPage() {
             {/* Screencast Screen */}
             {showScreenView && (
               <div
-                className={`flex flex-col rounded-xl border border-[#1E293B] bg-black/60 overflow-hidden shadow-inner ${
+                className={`flex flex-col rounded-xl border border-[#1E293B] bg-[#000000]/70 overflow-hidden shadow-inner ${
                   showScreenView ? "col-span-12 lg:col-span-7" : "hidden"
                 }`}
               >
                 <div className="px-3.5 py-2 bg-[#111827] border-b border-[#1F2937] flex items-center justify-between shrink-0">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-gray-300">
-                    <Monitor className="w-4 h-4 text-cyan-400" />
+                  <div className="flex items-center gap-2 text-xs font-semibold text-[#D1D5DB]">
+                    <Monitor className="w-4 h-4 text-[#22D3EE]" />
                     <span>Remote Display Screencast</span>
-                    <span className="text-[10px] text-gray-500 font-mono">1360x768 Xvfb</span>
+                    <span className="text-[10px] text-[#6B7280] font-mono">1360x768 LIVE</span>
                   </div>
                   <div className="flex items-center gap-2">
-                    <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                    <span className="text-[11px] text-gray-400 font-mono">Refreshed 2s</span>
+                    <span className="h-2 w-2 rounded-full bg-[#10B981] animate-pulse"></span>
+                    <span className="text-[11px] text-[#9CA3AF] font-mono">Instant SSE Stream</span>
                   </div>
                 </div>
 
-                <div className="flex-1 bg-black flex items-center justify-center p-2 relative overflow-hidden group">
+                <div className="flex-1 bg-[#000000] flex items-center justify-center p-2 relative overflow-hidden group">
                   {dmsScreenSrc ? (
                     <img
                       src={dmsScreenSrc}
                       alt="DMS Remote Screen"
-                      className="max-w-full max-h-full object-contain rounded border border-gray-900 shadow-md"
+                      className="max-w-full max-h-full object-contain rounded border border-[#111827] shadow-md"
                     />
                   ) : (
-                    <div className="flex flex-col items-center justify-center gap-3 text-gray-400 text-xs">
-                      <RefreshCw className="w-7 h-7 text-cyan-400 animate-spin" />
-                      <span>Connecting to remote desktop &amp; waiting for first live frame...</span>
+                    <div className="flex flex-col items-center justify-center gap-3 text-[#9CA3AF] text-xs">
+                      <RefreshCw className="w-7 h-7 text-[#22D3EE] animate-spin" />
+                      <span>Connecting to remote desktop &amp; streaming live screen...</span>
                     </div>
                   )}
-                  <div className="absolute bottom-3 left-4 px-2 py-1 bg-black/80 rounded text-[10px] font-mono text-gray-400 border border-gray-800">
-                    Host: {dmsActiveServer} • {dmsScreenSrc ? "Live Screen Sync Active" : "Initializing Display..."}
+                  <div className="absolute bottom-3 left-4 px-2 py-1 bg-[#000000]/80 rounded text-[10px] font-mono text-[#9CA3AF] border border-[#1F2937]">
+                    Host: {dmsActiveServer} • {dmsScreenSrc ? "Instant Live Feed Active" : "Initializing Display..."}
                   </div>
                 </div>
               </div>
@@ -1494,22 +1530,22 @@ export default function RpaMasterHubPage() {
               }`}
             >
               <div className="px-3.5 py-2 bg-[#111827] border-b border-[#1F2937] flex items-center justify-between shrink-0">
-                <div className="flex items-center gap-2 text-xs font-semibold text-gray-300">
-                  <Terminal className="w-4 h-4 text-purple-400" />
+                <div className="flex items-center gap-2 text-xs font-semibold text-[#D1D5DB]">
+                  <Terminal className="w-4 h-4 text-[#C084FC]" />
                   <span>Real-Time Logs (SSE)</span>
-                  <span className="text-[10px] text-purple-400 bg-purple-950/60 px-1.5 py-0.5 rounded font-mono">
+                  <span className="text-[10px] text-[#C084FC] bg-[#3B0764]/60 px-1.5 py-0.5 rounded font-mono">
                     {dmsLogs.length} events
                   </span>
                 </div>
                 <Button
                   size="sm"
                   variant="ghost"
-                  className="h-6 px-2 text-[11px] text-gray-400 hover:text-white hover:bg-gray-800"
+                  className="h-6 px-2 text-[11px] text-[#9CA3AF] hover:text-white hover:bg-[#1F2937]"
                   onClick={handleCopyLogs}
                 >
                   {isCopiedLog ? (
                     <>
-                      <Check className="w-3 h-3 mr-1 text-emerald-400" /> Copied!
+                      <Check className="w-3 h-3 mr-1 text-[#34D399]" /> Copied!
                     </>
                   ) : (
                     <>
@@ -1522,32 +1558,32 @@ export default function RpaMasterHubPage() {
               {/* Log Messages Box with Auto-scroll */}
               <div
                 ref={logTerminalRef}
-                className="flex-1 p-3 overflow-y-auto font-mono text-[11px] leading-relaxed space-y-1 bg-[#050811] text-gray-300 select-text"
+                className="flex-1 p-3 overflow-y-auto font-mono text-[11px] leading-relaxed space-y-1 bg-[#050811] text-[#D1D5DB] select-text"
               >
                 {dmsLogs.length === 0 ? (
-                  <div className="h-full flex items-center justify-center text-gray-600">
+                  <div className="h-full flex items-center justify-center text-[#4B5563]">
                     Connecting to live stream event source...
                   </div>
                 ) : (
                   dmsLogs.map((logLine, idx) => {
-                    const isError = /error|fail|reject|invalid/i.test(logLine);
+                    const isError = /error|fail|reject|invalid|❌/i.test(logLine);
                     const isSuccess = /success|completed|verified|🎉|✅/i.test(logLine);
-                    const isStep = /\[STEP|\[RANA|\[DMS|\[INIT/i.test(logLine);
-                    const isWarn = /warn|notice|retry/i.test(logLine);
+                    const isStep = /\[STEP|\[RANA|\[DMS|\[INIT|▶|═/i.test(logLine);
+                    const isWarn = /warn|notice|retry|⚠️/i.test(logLine);
 
                     return (
                       <div
                         key={idx}
                         className={`break-all ${
                           isError
-                            ? "text-red-400 font-semibold"
+                            ? "text-[#F87171] font-semibold"
                             : isSuccess
-                            ? "text-emerald-300 font-semibold"
+                            ? "text-[#6EE7B7] font-semibold"
                             : isStep
-                            ? "text-cyan-300 font-medium"
+                            ? "text-[#67E8F9] font-medium"
                             : isWarn
-                            ? "text-amber-300"
-                            : "text-slate-300"
+                            ? "text-[#FCD34D]"
+                            : "text-[#CBD5E1]"
                         }`}
                       >
                         {logLine}
@@ -1563,22 +1599,22 @@ export default function RpaMasterHubPage() {
           <div className="px-5 py-3 bg-[#111827] border-t border-[#1F2937] flex items-center justify-between shrink-0">
             <div className="flex items-center gap-3">
               {dmsCompleted ? (
-                <div className="flex items-center gap-1.5 text-xs text-emerald-400 font-semibold">
+                <div className="flex items-center gap-1.5 text-xs text-[#34D399] font-semibold">
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>DMS Sync Process Completed Successfully</span>
+                  <span>{dmsStepDetail || "DMS Sync Process Completed Successfully"}</span>
                 </div>
               ) : dmsError ? (
-                <div className="flex items-center gap-1.5 text-xs text-red-400 font-semibold">
+                <div className="flex items-center gap-1.5 text-xs text-[#F87171] font-semibold">
                   <AlertCircle className="w-4 h-4" />
                   <span>Stream Error: {dmsError}</span>
                 </div>
               ) : isDmsRunning ? (
-                <div className="flex items-center gap-1.5 text-xs text-purple-300 font-medium">
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin text-purple-400" />
-                  <span>Executing Automation Pipeline in background...</span>
+                <div className="flex items-center gap-1.5 text-xs text-[#D8B4FE] font-medium">
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#C084FC]" />
+                  <span>Executing Automation Pipeline ({dmsServerProgress.index}/{dmsServerProgress.total})...</span>
                 </div>
               ) : (
-                <div className="text-xs text-gray-400">Stream idle or closed.</div>
+                <div className="text-xs text-[#9CA3AF]">Stream idle or closed.</div>
               )}
             </div>
 
@@ -1586,8 +1622,8 @@ export default function RpaMasterHubPage() {
               <Button
                 size="sm"
                 variant="outline"
-                className="h-8 text-xs bg-[#1F2937] hover:bg-[#374151] border-[#374151] text-gray-200"
-                onClick={() => handleLaunchDmsStream(dmsActiveServer)}
+                className="h-8 text-xs bg-[#1F2937] hover:bg-[#374151] border-[#374151] text-[#E5E7EB]"
+                onClick={() => handleLaunchDmsStream(schedulerParams.dmsShortcut || "ALL_ACTIVE_DMS_SERVERS")}
                 disabled={isDmsRunning}
               >
                 <RotateCcw className="w-3.5 h-3.5 mr-1" />
@@ -1597,7 +1633,7 @@ export default function RpaMasterHubPage() {
               <Button
                 size="sm"
                 variant="outline"
-                className="h-8 text-xs bg-[#1F2937] hover:bg-[#374151] border-[#374151] text-gray-200"
+                className="h-8 text-xs bg-[#1F2937] hover:bg-[#374151] border-[#374151] text-[#E5E7EB]"
                 onClick={handleCopyLogs}
               >
                 <Copy className="w-3.5 h-3.5 mr-1" />
@@ -1606,7 +1642,7 @@ export default function RpaMasterHubPage() {
 
               <Button
                 size="sm"
-                className="h-8 text-xs bg-purple-600 hover:bg-purple-700 text-white font-bold px-4"
+                className="h-8 text-xs bg-[#9333EA] hover:bg-[#7E22CE] text-white font-bold px-4"
                 onClick={() => {
                   cleanupDmsStream();
                   setIsDmsModalOpen(false);
