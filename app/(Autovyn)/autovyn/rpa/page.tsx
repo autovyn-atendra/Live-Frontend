@@ -152,12 +152,13 @@ export default function RpaMasterHubPage() {
   const [dmsElapsed, setDmsElapsed] = useState<number>(0);
   const [dmsFullscreen, setDmsFullscreen] = useState<boolean>(false);
   const [dmsActiveServer, setDmsActiveServer] = useState<string>("");
-  const [dmsScreenTimestamp, setDmsScreenTimestamp] = useState<number>(Date.now());
+  const [dmsScreenSrc, setDmsScreenSrc] = useState<string | null>(null);
   const [isCopiedLog, setIsCopiedLog] = useState<boolean>(false);
   const [showScreenView, setShowScreenView] = useState<boolean>(true);
   const dmsEventSourceRef = React.useRef<EventSource | null>(null);
   const dmsTimerRef = React.useRef<any>(null);
   const dmsScreenPollRef = React.useRef<any>(null);
+  const dmsStreamEndedRef = React.useRef<boolean>(false);
   const logTerminalRef = React.useRef<HTMLDivElement | null>(null);
 
   const cleanupDmsStream = () => {
@@ -176,64 +177,105 @@ export default function RpaMasterHubPage() {
     setIsDmsRunning(false);
   };
 
+  const pollLatestScreenFrame = () => {
+    const url = `${baseUrl}/api/rpa/dms/latest-screen?t=${Date.now()}`;
+    const img = new window.Image();
+    img.onload = () => {
+      if (img.naturalWidth > 0) {
+        setDmsScreenSrc(url);
+      }
+    };
+    img.onerror = () => {
+      // 204 or transient error: keep showing the last valid frame without flicker
+    };
+    img.src = url;
+  };
+
   const handleLaunchDmsStream = (overrideShortcut?: string) => {
-    const targetShortcut = overrideShortcut || schedulerParams.dmsShortcut || (servers.find((s) => s.is_dms_active)?.shortcut_name || "Rana motors Startup.rdp");
+    const targetShortcut =
+      overrideShortcut ||
+      schedulerParams.dmsShortcut ||
+      servers.find((s) => s.is_dms_active)?.shortcut_name ||
+      "unicorn.rdp";
+
+    cleanupDmsStream();
+    dmsStreamEndedRef.current = false;
+
     setDmsActiveServer(targetShortcut);
     setIsDmsModalOpen(true);
     setIsDmsRunning(true);
     setDmsCompleted(false);
     setDmsError(null);
     setDmsStep(1);
-    setDmsStepTitle("Remote Automation Initialization");
+    setDmsStepTitle("RDP & Session Init");
     setDmsStepDetail("Connecting to FreeRDP session & preparing Xvfb display...");
     setDmsLogs([`⚡ [LIVE STREAM] Initializing live DMS pipeline for server: ${targetShortcut}`]);
     setDmsElapsed(0);
-    setDmsScreenTimestamp(Date.now());
-
-    cleanupDmsStream();
-    setIsDmsRunning(true);
+    setDmsScreenSrc(null);
 
     dmsTimerRef.current = setInterval(() => {
       setDmsElapsed((prev) => prev + 1);
     }, 1000);
 
-    dmsScreenPollRef.current = setInterval(() => {
-      setDmsScreenTimestamp(Date.now());
-    }, 2000);
+    // Poll every 1.5s via offscreen preload so 204/empty responses never cause flicker
+    pollLatestScreenFrame();
+    dmsScreenPollRef.current = setInterval(pollLatestScreenFrame, 1500);
 
     const streamUrl = `${baseUrl}/api/rpa/dms/live-stream?shortcut=${encodeURIComponent(targetShortcut)}&compcode=${encodeURIComponent(compCode)}`;
     const es = new EventSource(streamUrl);
     dmsEventSourceRef.current = es;
 
+    es.onopen = () => {
+      setDmsLogs((prev) => [...prev, "✅ [LIVE STREAM] Connected to backend SSE stream."]);
+    };
+
     es.onmessage = (event) => {
       try {
         const data = JSON.parse(event.data);
-        if (data.type === "log" && data.message) {
-          setDmsLogs((prev) => [...prev, data.message]);
-        } else if (data.type === "step") {
-          setDmsStep(data.step || 1);
-          setDmsStepTitle(data.title || "");
-          setDmsStepDetail(data.detail || "");
-          setDmsScreenTimestamp(Date.now());
-        } else if (data.type === "complete") {
+        const evtType = data.type;
+
+        if (evtType === "log" || (!evtType && (data.log || data.message))) {
+          const line = data.message || data.log;
+          if (line) {
+            setDmsLogs((prev) => [...prev.slice(-600), line]);
+          }
+          if (data.step) setDmsStep((prev) => Math.max(prev, data.step));
+          if (data.title) setDmsStepTitle(data.title);
+          if (data.detail) setDmsStepDetail(data.detail);
+        } else if (evtType === "step") {
+          if (data.step) setDmsStep((prev) => Math.max(prev, data.step));
+          if (data.title) setDmsStepTitle(data.title);
+          if (data.detail) setDmsStepDetail(data.detail);
+          pollLatestScreenFrame();
+        } else if (evtType === "complete" || (data.completed && data.success !== false)) {
+          dmsStreamEndedRef.current = true;
           setDmsCompleted(true);
           setDmsStep(4);
           setDmsStepTitle("DMS Sync Automation Completed Successfully!");
           setDmsStepDetail(data.message || "All master databases synced.");
+          setDmsLogs((prev) => [...prev, `🎉 [COMPLETED] ${data.message || "DMS Sync Automation Completed!"}`]);
+          pollLatestScreenFrame();
           cleanupDmsStream();
           fetchServers();
-        } else if (data.type === "error") {
-          setDmsError(data.message || "An error occurred during DMS stream.");
+        } else if (evtType === "error" || (data.completed && data.success === false)) {
+          dmsStreamEndedRef.current = true;
+          const errMsg = data.message || data.error || "An error occurred during DMS stream.";
+          setDmsError(errMsg);
+          setDmsLogs((prev) => [...prev, `❌ [ERROR] ${errMsg}`]);
+          pollLatestScreenFrame();
           cleanupDmsStream();
+          fetchServers();
         }
       } catch (e) {
-        setDmsLogs((prev) => [...prev, event.data]);
+        if (event.data) {
+          setDmsLogs((prev) => [...prev.slice(-600), event.data]);
+        }
       }
     };
 
     es.onerror = () => {
-      if (!dmsCompleted && !dmsError) {
-        setDmsLogs((prev) => [...prev, "[STREAM] Connection ended or closed."]);
+      if (!dmsStreamEndedRef.current) {
+        setDmsLogs((prev) => [...prev, "⚠️ [STREAM] SSE connection closed or interrupted."]);
       }
       cleanupDmsStream();
     };
@@ -1426,17 +1468,20 @@ export default function RpaMasterHubPage() {
                 </div>
 
                 <div className="flex-1 bg-black flex items-center justify-center p-2 relative overflow-hidden group">
-                  <img
-                    key={dmsScreenTimestamp}
-                    src={`${baseUrl}/api/rpa/dms/latest-screen?t=${dmsScreenTimestamp}`}
-                    alt="DMS Remote Screen"
-                    className="max-w-full max-h-full object-contain rounded border border-gray-900 shadow-md"
-                    onError={(e) => {
-                      (e.target as HTMLElement).style.display = "none";
-                    }}
-                  />
+                  {dmsScreenSrc ? (
+                    <img
+                      src={dmsScreenSrc}
+                      alt="DMS Remote Screen"
+                      className="max-w-full max-h-full object-contain rounded border border-gray-900 shadow-md"
+                    />
+                  ) : (
+                    <div className="flex flex-col items-center justify-center gap-3 text-gray-400 text-xs">
+                      <RefreshCw className="w-7 h-7 text-cyan-400 animate-spin" />
+                      <span>Connecting to remote desktop &amp; waiting for first live frame...</span>
+                    </div>
+                  )}
                   <div className="absolute bottom-3 left-4 px-2 py-1 bg-black/80 rounded text-[10px] font-mono text-gray-400 border border-gray-800">
-                    Host: {dmsActiveServer} • Screen Sync Active
+                    Host: {dmsActiveServer} • {dmsScreenSrc ? "Live Screen Sync Active" : "Initializing Display..."}
                   </div>
                 </div>
               </div>
