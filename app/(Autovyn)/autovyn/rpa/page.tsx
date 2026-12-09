@@ -140,7 +140,9 @@ export default function RpaMasterHubPage() {
   // Last execution output / feedback
   const [lastResult, setLastResult] = useState<any>(null);
 
-  // DMS Live Stream Modal State
+  // Unified Live Stream Modal State (supports both DMS & Email Dispatch)
+  const [liveStreamMode, setLiveStreamMode] = useState<"dms" | "email">("dms");
+  const [liveStreamTarget, setLiveStreamTarget] = useState<string>("");
   const [isDmsModalOpen, setIsDmsModalOpen] = useState(false);
   const [isDmsRunning, setIsDmsRunning] = useState(false);
   const [dmsStep, setDmsStep] = useState<number>(0);
@@ -195,36 +197,58 @@ export default function RpaMasterHubPage() {
     img.src = url;
   };
 
-  const handleLaunchDmsStream = (overrideShortcut?: string) => {
-    const requestedTarget = overrideShortcut || schedulerParams.dmsShortcut || "ALL_ACTIVE_DMS_SERVERS";
-    const activeDmsCount = servers.filter((s) => s.is_active && s.is_dms_active).length;
+  const toRpaShortDate = (val?: string) => {
+    if (!val) return "";
+    const s = String(val).trim();
+    if (/^\d{2}\/\d{2}\/\d{2}$/.test(s)) return s;
+    const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (iso) return `${iso[3]}/${iso[2]}/${iso[1].slice(-2)}`;
+    return s;
+  };
+
+  const handleLaunchLiveStream = (mode: "dms" | "email", overrideShortcut?: string) => {
+    const isEmailMode = mode === "email";
+    const defaultAll = isEmailMode ? "ALL_ACTIVE_EMAIL_SERVERS" : "ALL_ACTIVE_DMS_SERVERS";
+    const requestedTarget =
+      overrideShortcut ||
+      (isEmailMode ? schedulerParams.emailShortcut : schedulerParams.dmsShortcut) ||
+      defaultAll;
+    const activeCount = servers.filter((s) =>
+      Boolean(s.is_active) && (isEmailMode ? Boolean(s.is_email_active) : Boolean(s.is_dms_active))
+    ).length;
 
     cleanupDmsStream();
     dmsStreamEndedRef.current = false;
     lastSseFrameAtRef.current = 0;
 
+    setLiveStreamMode(mode);
+    setLiveStreamTarget(requestedTarget);
     setDmsActiveServer(
-      requestedTarget === "ALL_ACTIVE_DMS_SERVERS"
-        ? `All Active DMS (${activeDmsCount})`
+      requestedTarget === defaultAll
+        ? `All Active ${isEmailMode ? "Email" : "DMS"} (${activeCount})`
         : requestedTarget
     );
     setDmsActiveIp("");
     setDmsServerQueue([]);
     setDmsServerProgress({
       index: 1,
-      total: requestedTarget === "ALL_ACTIVE_DMS_SERVERS" ? Math.max(1, activeDmsCount) : 1,
+      total: requestedTarget === defaultAll ? Math.max(1, activeCount) : 1,
     });
     setIsDmsModalOpen(true);
     setIsDmsRunning(true);
     setDmsCompleted(false);
     setDmsError(null);
     setDmsStep(1);
-    setDmsStepTitle("RDP & Session Init");
-    setDmsStepDetail("Connecting to FreeRDP session & preparing Xvfb display...");
+    setDmsStepTitle(isEmailMode ? "RDP & ERP Launch" : "RDP & Session Init");
+    setDmsStepDetail(
+      isEmailMode
+        ? "Connecting to FreeRDP & launching Gateway of Software..."
+        : "Connecting to FreeRDP session & preparing Xvfb display..."
+    );
     setDmsLogs([
-      `⚡ [LIVE STREAM] Initializing live DMS pipeline for: ${
-        requestedTarget === "ALL_ACTIVE_DMS_SERVERS"
-          ? `All Active DMS Servers (${activeDmsCount})`
+      `⚡ [LIVE STREAM] Initializing live ${isEmailMode ? "Email 2-Mail" : "DMS"} pipeline for: ${
+        requestedTarget === defaultAll
+          ? `All Active ${isEmailMode ? "Email" : "DMS"} Servers (${activeCount})`
           : requestedTarget
       }`,
     ]);
@@ -238,7 +262,13 @@ export default function RpaMasterHubPage() {
     // Light fallback check every 3s only if SSE frames haven't pushed yet
     dmsScreenPollRef.current = setInterval(pollLatestScreenFrame, 3000);
 
-    const streamUrl = `${baseUrl}/api/rpa/dms/live-stream?shortcut=${encodeURIComponent(requestedTarget)}&compcode=${encodeURIComponent(compCode)}`;
+    const df = toRpaShortDate(schedulerParams.emailDateFrom);
+    const du = toRpaShortDate(schedulerParams.emailDateUpto);
+    const streamUrl = isEmailMode
+      ? `${baseUrl}/api/rpa/vynfinance-email/live-stream?shortcut=${encodeURIComponent(requestedTarget)}&compcode=${encodeURIComponent(compCode)}${
+          df ? `&dateFrom=${encodeURIComponent(df)}` : ""
+        }${du ? `&dateUpto=${encodeURIComponent(du)}` : ""}`
+      : `${baseUrl}/api/rpa/dms/live-stream?shortcut=${encodeURIComponent(requestedTarget)}&compcode=${encodeURIComponent(compCode)}`;
     const es = new EventSource(streamUrl);
     dmsEventSourceRef.current = es;
 
@@ -258,7 +288,7 @@ export default function RpaMasterHubPage() {
         }
 
         if (evtType === "server") {
-          setDmsActiveServer(data.shortcut || data.serverName || "DMS Server");
+          setDmsActiveServer(data.shortcut || data.serverName || (isEmailMode ? "Email Server" : "DMS Server"));
           setDmsActiveIp(data.serverIp || "");
           if (Array.isArray(data.servers)) setDmsServerQueue(data.servers);
           setDmsServerProgress({
@@ -269,7 +299,7 @@ export default function RpaMasterHubPage() {
           lastSseFrameAtRef.current = 0;
           setDmsScreenSrc(null);
           setDmsStep(1);
-          setDmsStepTitle("RDP & Session Init");
+          setDmsStepTitle(isEmailMode ? "RDP & ERP Launch" : "RDP & Session Init");
           setDmsStepDetail(
             `Connecting Server ${data.serverIndex || 1}/${data.totalServers || 1}: ${data.serverName || data.shortcut}${
               data.serverIp ? ` (${data.serverIp})` : ""
@@ -298,14 +328,24 @@ export default function RpaMasterHubPage() {
           dmsStreamEndedRef.current = true;
           setDmsCompleted(true);
           setDmsStep(4);
-          setDmsStepTitle("DMS Sync Automation Completed Successfully!");
-          setDmsStepDetail(data.message || "All active DMS databases synced.");
-          setDmsLogs((prev) => [...prev, `🎉 [COMPLETED] ${data.message || "DMS Sync Automation Completed!"}`]);
+          setDmsStepTitle(
+            isEmailMode
+              ? "Email Dispatch Automation Completed Successfully!"
+              : "DMS Sync Automation Completed Successfully!"
+          );
+          setDmsStepDetail(
+            data.message ||
+              (isEmailMode ? "All active Email servers dispatched." : "All active DMS databases synced.")
+          );
+          setDmsLogs((prev) => [
+            ...prev,
+            `🎉 [COMPLETED] ${data.message || `${isEmailMode ? "Email Dispatch" : "DMS Sync"} Automation Completed!`}`,
+          ]);
           cleanupDmsStream();
           fetchServers();
         } else if (evtType === "error" || (data.completed && data.success === false)) {
           dmsStreamEndedRef.current = true;
-          const errMsg = data.message || data.error || "An error occurred during DMS stream.";
+          const errMsg = data.message || data.error || `An error occurred during ${isEmailMode ? "Email" : "DMS"} stream.`;
           setDmsError(errMsg);
           setDmsLogs((prev) => [...prev, `❌ [ERROR] ${errMsg}`]);
           cleanupDmsStream();
@@ -324,6 +364,10 @@ export default function RpaMasterHubPage() {
       }
       cleanupDmsStream();
     };
+  };
+
+  const handleLaunchDmsStream = (overrideShortcut?: string) => {
+    handleLaunchLiveStream("dms", overrideShortcut);
   };
 
   useEffect(() => {
@@ -575,35 +619,7 @@ export default function RpaMasterHubPage() {
   };
 
   const handleRunEmail = async (overrideShortcut?: string) => {
-    const targetShortcut = overrideShortcut || schedulerParams.emailShortcut || "";
-    setIsLoading(true);
-    showSideAlert(
-      `Starting VYNFINANCE Email Automation ${targetShortcut ? `for: ${targetShortcut}` : "(All Active Email Servers)"}...`,
-      "info"
-    );
-    try {
-      const res = await axios.get(`${baseUrl}/api/rpa/scheduler/run-email`, {
-        params: {
-          compcode: compCode,
-          shortcut: targetShortcut || undefined,
-          dateFrom: schedulerParams.emailDateFrom || undefined,
-          dateUpto: schedulerParams.emailDateUpto || undefined,
-          force: true,
-        },
-      });
-      setLastResult(res.data);
-      if (res.data?.success) {
-        showSideAlert("VYNFINANCE Email Automation Executed Successfully!", "success");
-      } else {
-        showSideAlert(res.data?.message || "Execution finished with notice", "warning");
-      }
-      fetchServers();
-    } catch (err: any) {
-      showSideAlert(err.response?.data?.error || err.message, "error");
-      setLastResult({ success: false, error: err.message });
-    } finally {
-      setIsLoading(false);
-    }
+    handleLaunchLiveStream("email", overrideShortcut);
   };
 
   const handleRunAttendance = async () => {
@@ -978,7 +994,8 @@ export default function RpaMasterHubPage() {
             size="lg"
             onClick={() => handleRunDms()}
           >
-            <Play className="w-4 h-4 mr-1.5 fill-current" /> Run DMS Schedular Now
+            {/* <Play className="w-4 h-4 mr-1.5 fill-current" />  */}
+            Run DMS Schedular Now
           </Button>
         </div>
       </div>
@@ -1046,7 +1063,8 @@ export default function RpaMasterHubPage() {
             size="lg"
             onClick={() => handleRunEmail()}
           >
-            <Play className="w-4 h-4 mr-1.5 fill-current" /> Run Email Schedular Now
+            {/* <Play className="w-4 h-4 mr-1.5 fill-current" />  */}
+            Run Email Schedular Now
           </Button>
         </div>
       </div>
@@ -1099,7 +1117,8 @@ export default function RpaMasterHubPage() {
             className="w-full bg-[#059669] hover:bg-[#047857] text-white font-bold mt-4"
             onClick={handleRunAttendance}
           >
-            <Download className="w-4 h-4 mr-1.5" /> Download Report Now
+            {/* <Download className="w-4 h-4 mr-1.5" />  */}
+            Download Report Now
           </Button>
         </div>
       </div>
@@ -1367,14 +1386,18 @@ export default function RpaMasterHubPage() {
                   )}
                 </span>
                 <span className="font-extrabold text-sm tracking-wide text-white uppercase flex items-center gap-1.5">
-                  <Radio className="w-4 h-4 text-[#C084FC]" />
-                  DMS Live Screencast
+                  {liveStreamMode === "email" ? (
+                    <Mail className="w-4 h-4 text-[#60A5FA]" />
+                  ) : (
+                    <Radio className="w-4 h-4 text-[#C084FC]" />
+                  )}
+                  {liveStreamMode === "email" ? "Email Dispatch Live Screencast" : "DMS Live Screencast"}
                 </span>
               </div>
 
               <div className="hidden sm:flex items-center gap-2 text-xs bg-[#1F2937] px-2.5 py-1 rounded-md border border-[#374151]">
-                <Server className="w-3.5 h-3.5 text-[#C084FC]" />
-                <span className="font-mono text-[#E9D5FF]">
+                <Server className={`w-3.5 h-3.5 ${liveStreamMode === "email" ? "text-[#60A5FA]" : "text-[#C084FC]"}`} />
+                <span className={`font-mono ${liveStreamMode === "email" ? "text-[#BFDBFE]" : "text-[#E9D5FF]"}`}>
                   {dmsServerProgress.total > 1
                     ? `[${dmsServerProgress.index}/${dmsServerProgress.total}] ${dmsActiveServer}`
                     : dmsActiveServer || "Active Server"}
@@ -1383,8 +1406,14 @@ export default function RpaMasterHubPage() {
               </div>
 
               {isDmsRunning && (
-                <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#9333EA]/25 text-[#D8B4FE] border border-[#A855F7]/40 animate-pulse">
-                  SYNCING LIVE
+                <span
+                  className={`text-[11px] font-semibold px-2 py-0.5 rounded border animate-pulse ${
+                    liveStreamMode === "email"
+                      ? "bg-[#2563EB]/25 text-[#93C5FD] border-[#3B82F6]/40"
+                      : "bg-[#9333EA]/25 text-[#D8B4FE] border-[#A855F7]/40"
+                  }`}
+                >
+                  {liveStreamMode === "email" ? "DISPATCHING LIVE" : "SYNCING LIVE"}
                 </span>
               )}
             </div>
@@ -1462,12 +1491,20 @@ export default function RpaMasterHubPage() {
               </div>
             )}
             <div className="grid grid-cols-4 gap-2 mb-2">
-              {[
-                { no: 1, label: "RDP & Session Init" },
-                { no: 2, label: "CMD & App Startup" },
-                { no: 3, label: "Chrome Master Sync" },
-                { no: 4, label: "DMSync DB Process" },
-              ].map((s) => {
+              {(liveStreamMode === "email"
+                ? [
+                    { no: 1, label: "RDP & ERP Launch" },
+                    { no: 2, label: "Accounts Login" },
+                    { no: 3, label: "Startup Mail (Delv.Date)" },
+                    { no: 4, label: "ICM Register (BND) Mail" },
+                  ]
+                : [
+                    { no: 1, label: "RDP & Session Init" },
+                    { no: 2, label: "CMD & App Startup" },
+                    { no: 3, label: "Chrome Master Sync" },
+                    { no: 4, label: "DMSync DB Process" },
+                  ]
+              ).map((s) => {
                 const isPassed = dmsStep > s.no || dmsCompleted;
                 const isCurrent = dmsStep === s.no && !dmsCompleted;
                 return (
@@ -1477,7 +1514,9 @@ export default function RpaMasterHubPage() {
                       isPassed
                         ? "bg-[#064E3B]/40 border-[#065F46] text-[#6EE7B7]"
                         : isCurrent
-                        ? "bg-[#581C87]/40 border-[#9333EA] text-[#E9D5FF]"
+                        ? liveStreamMode === "email"
+                          ? "bg-[#1E3A8A]/50 border-[#2563EB] text-[#DBEAFE]"
+                          : "bg-[#581C87]/40 border-[#9333EA] text-[#E9D5FF]"
                         : "bg-[#1E293B]/40 border-[#1F2937] text-[#6B7280]"
                     }`}
                   >
@@ -1486,7 +1525,9 @@ export default function RpaMasterHubPage() {
                         isPassed
                           ? "bg-[#10B981] text-[#000000]"
                           : isCurrent
-                          ? "bg-[#A855F7] text-white animate-pulse"
+                          ? liveStreamMode === "email"
+                            ? "bg-[#3B82F6] text-white animate-pulse"
+                            : "bg-[#A855F7] text-white animate-pulse"
                           : "bg-[#1F2937] text-[#9CA3AF]"
                       }`}
                     >
@@ -1647,7 +1688,12 @@ export default function RpaMasterHubPage() {
               {dmsCompleted ? (
                 <div className="flex items-center gap-1.5 text-xs text-[#34D399] font-semibold">
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>{dmsStepDetail || "DMS Sync Process Completed Successfully"}</span>
+                  <span>
+                    {dmsStepDetail ||
+                      (liveStreamMode === "email"
+                        ? "Email Dispatch Process Completed Successfully"
+                        : "DMS Sync Process Completed Successfully")}
+                  </span>
                 </div>
               ) : dmsError ? (
                 <div className="flex items-center gap-1.5 text-xs text-[#F87171] font-semibold">
@@ -1669,7 +1715,7 @@ export default function RpaMasterHubPage() {
                 size="sm"
                 variant="outline"
                 className="h-8 text-xs bg-[#1F2937] hover:bg-[#374151] border-[#374151] text-[#E5E7EB]"
-                onClick={() => handleLaunchDmsStream(schedulerParams.dmsShortcut || "ALL_ACTIVE_DMS_SERVERS")}
+                onClick={() => handleLaunchLiveStream(liveStreamMode, liveStreamTarget || undefined)}
                 disabled={isDmsRunning}
               >
                 <RotateCcw className="w-3.5 h-3.5 mr-1" />
@@ -1688,7 +1734,11 @@ export default function RpaMasterHubPage() {
 
               <Button
                 size="sm"
-                className="h-8 text-xs bg-[#9333EA] hover:bg-[#7E22CE] text-white font-bold px-4"
+                className={`h-8 text-xs text-white font-bold px-4 ${
+                  liveStreamMode === "email"
+                    ? "bg-[#2563EB] hover:bg-[#1D4ED8]"
+                    : "bg-[#9333EA] hover:bg-[#7E22CE]"
+                }`}
                 onClick={() => {
                   cleanupDmsStream();
                   setIsDmsModalOpen(false);
