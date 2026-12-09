@@ -152,6 +152,8 @@ export default function RpaMasterHubPage() {
   const [dmsElapsed, setDmsElapsed] = useState<number>(0);
   const [dmsFullscreen, setDmsFullscreen] = useState<boolean>(false);
   const [dmsActiveServer, setDmsActiveServer] = useState<string>("");
+  const [dmsActiveIp, setDmsActiveIp] = useState<string>("");
+  const [dmsServerQueue, setDmsServerQueue] = useState<Array<{ id: any; server_name: string; shortcut_name: string; server_ip?: string }>>([]);
   const [dmsServerProgress, setDmsServerProgress] = useState<{ index: number; total: number }>({ index: 1, total: 1 });
   const [dmsScreenSrc, setDmsScreenSrc] = useState<string | null>(null);
   const [isCopiedLog, setIsCopiedLog] = useState<boolean>(false);
@@ -206,6 +208,8 @@ export default function RpaMasterHubPage() {
         ? `All Active DMS (${activeDmsCount})`
         : requestedTarget
     );
+    setDmsActiveIp("");
+    setDmsServerQueue([]);
     setDmsServerProgress({
       index: 1,
       total: requestedTarget === "ALL_ACTIVE_DMS_SERVERS" ? Math.max(1, activeDmsCount) : 1,
@@ -255,13 +259,22 @@ export default function RpaMasterHubPage() {
 
         if (evtType === "server") {
           setDmsActiveServer(data.shortcut || data.serverName || "DMS Server");
+          setDmsActiveIp(data.serverIp || "");
+          if (Array.isArray(data.servers)) setDmsServerQueue(data.servers);
           setDmsServerProgress({
             index: data.serverIndex || 1,
             total: data.totalServers || 1,
           });
+          // Clear previous server's screenshot immediately so next server IP connection is clearly visible
+          lastSseFrameAtRef.current = 0;
+          setDmsScreenSrc(null);
           setDmsStep(1);
           setDmsStepTitle("RDP & Session Init");
-          setDmsStepDetail(`Starting Server ${data.serverIndex || 1}/${data.totalServers || 1}: ${data.serverName || data.shortcut}`);
+          setDmsStepDetail(
+            `Connecting Server ${data.serverIndex || 1}/${data.totalServers || 1}: ${data.serverName || data.shortcut}${
+              data.serverIp ? ` (${data.serverIp})` : ""
+            }`
+          );
           return;
         }
 
@@ -1365,6 +1378,7 @@ export default function RpaMasterHubPage() {
                   {dmsServerProgress.total > 1
                     ? `[${dmsServerProgress.index}/${dmsServerProgress.total}] ${dmsActiveServer}`
                     : dmsActiveServer || "Active Server"}
+                  {dmsActiveIp ? ` (${dmsActiveIp})` : ""}
                 </span>
               </div>
 
@@ -1419,6 +1433,34 @@ export default function RpaMasterHubPage() {
 
           {/* Stepper Progress Bar */}
           <div className="px-5 py-3 bg-[#0F172A] border-b border-[#1E293B] shrink-0">
+            {dmsServerQueue.length > 1 && (
+              <div className="flex flex-wrap items-center gap-2 mb-2.5 pb-2 border-b border-[#1E293B]">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-[#9CA3AF]">Server Queue:</span>
+                {dmsServerQueue.map((srv, idx) => {
+                  const sIdx = idx + 1;
+                  const isDone = dmsCompleted || sIdx < dmsServerProgress.index;
+                  const isActive = !dmsCompleted && sIdx === dmsServerProgress.index;
+                  return (
+                    <div
+                      key={srv.id || sIdx}
+                      className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-mono border ${
+                        isDone
+                          ? "bg-[#064E3B]/50 border-[#059669] text-[#6EE7B7]"
+                          : isActive
+                          ? "bg-[#581C87]/60 border-[#A855F7] text-[#F3E8FF] font-semibold"
+                          : "bg-[#111827] border-[#1F2937] text-[#6B7280]"
+                      }`}
+                    >
+                      <span>{isDone ? "✅" : isActive ? "🔄" : "⏳"}</span>
+                      <span>
+                        {sIdx}. {srv.shortcut_name}
+                        {srv.server_ip ? ` (${srv.server_ip})` : ""}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
             <div className="grid grid-cols-4 gap-2 mb-2">
               {[
                 { no: 1, label: "RDP & Session Init" },
@@ -1499,7 +1541,7 @@ export default function RpaMasterHubPage() {
                   </div>
                   <div className="flex items-center gap-2">
                     <span className="h-2 w-2 rounded-full bg-[#10B981] animate-pulse"></span>
-                    <span className="text-[11px] text-[#9CA3AF] font-mono">Instant SSE Stream</span>
+                    <span className="text-[11px] text-[#9CA3AF] font-mono">Instant SSE Stream (500ms)</span>
                   </div>
                 </div>
 
@@ -1513,11 +1555,15 @@ export default function RpaMasterHubPage() {
                   ) : (
                     <div className="flex flex-col items-center justify-center gap-3 text-[#9CA3AF] text-xs">
                       <RefreshCw className="w-7 h-7 text-[#22D3EE] animate-spin" />
-                      <span>Connecting to remote desktop &amp; streaming live screen...</span>
+                      <span>
+                        Connecting to {dmsActiveServer}
+                        {dmsActiveIp ? ` (${dmsActiveIp})` : ""} &amp; waiting for live display...
+                      </span>
                     </div>
                   )}
                   <div className="absolute bottom-3 left-4 px-2 py-1 bg-[#000000]/80 rounded text-[10px] font-mono text-[#9CA3AF] border border-[#1F2937]">
-                    Host: {dmsActiveServer} • {dmsScreenSrc ? "Instant Live Feed Active" : "Initializing Display..."}
+                    Host: {dmsActiveServer}
+                    {dmsActiveIp ? ` (${dmsActiveIp})` : ""} • {dmsScreenSrc ? "Instant Live Feed Active" : "Connecting..."}
                   </div>
                 </div>
               </div>
