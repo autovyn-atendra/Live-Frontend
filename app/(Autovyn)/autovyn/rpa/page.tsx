@@ -158,6 +158,14 @@ export default function RpaMasterHubPage() {
   const [dmsServerQueue, setDmsServerQueue] = useState<Array<{ id: any; server_name: string; shortcut_name: string; server_ip?: string }>>([]);
   const [dmsServerProgress, setDmsServerProgress] = useState<{ index: number; total: number }>({ index: 1, total: 1 });
   const [dmsScreenSrc, setDmsScreenSrc] = useState<string | null>(null);
+  const [liveCursor, setLiveCursor] = useState<{
+    x: number;
+    y: number;
+    kind: string;
+    at: number;
+    seq: number;
+  } | null>(null);
+  const [cursorNow, setCursorNow] = useState<number>(0);
   const [isCopiedLog, setIsCopiedLog] = useState<boolean>(false);
   const [showScreenView, setShowScreenView] = useState<boolean>(true);
   const dmsEventSourceRef = React.useRef<EventSource | null>(null);
@@ -254,9 +262,11 @@ export default function RpaMasterHubPage() {
     ]);
     setDmsElapsed(0);
     setDmsScreenSrc(null);
+    setLiveCursor(null);
 
     dmsTimerRef.current = setInterval(() => {
       setDmsElapsed((prev) => prev + 1);
+      setCursorNow(Date.now());
     }, 1000);
 
     // Light fallback check every 3s only if SSE frames haven't pushed yet
@@ -281,9 +291,20 @@ export default function RpaMasterHubPage() {
         const data = JSON.parse(event.data);
         const evtType = data.type;
 
+        if (evtType === "cursor" && data.cursor) {
+          setLiveCursor(data.cursor);
+          setCursorNow(Date.now());
+          return;
+        }
+
         if (evtType === "frame" && data.image) {
           lastSseFrameAtRef.current = Date.now();
           setDmsScreenSrc(data.image);
+          if (data.cursor && data.cursor.at) {
+            setLiveCursor((prev) =>
+              !prev || (data.cursor.seq || 0) >= (prev.seq || 0) ? data.cursor : prev
+            );
+          }
           return;
         }
 
@@ -298,6 +319,7 @@ export default function RpaMasterHubPage() {
           // Clear previous server's screenshot immediately so next server IP connection is clearly visible
           lastSseFrameAtRef.current = 0;
           setDmsScreenSrc(null);
+          setLiveCursor(null);
           setDmsStep(1);
           setDmsStepTitle(isEmailMode ? "RDP & ERP Launch" : "RDP & Session Init");
           setDmsStepDetail(
@@ -1582,17 +1604,72 @@ export default function RpaMasterHubPage() {
                   </div>
                   <div className="flex items-center gap-2">
                     <span className="h-2 w-2 rounded-full bg-[#10B981] animate-pulse"></span>
-                    <span className="text-[11px] text-[#9CA3AF] font-mono">Instant SSE Stream (500ms)</span>
+                    <span className="text-[11px] text-[#9CA3AF] font-mono">Instant SSE Stream (350ms + Cursor)</span>
                   </div>
                 </div>
 
-                <div className="flex-1 bg-[#000000] flex items-center justify-center p-2 relative overflow-hidden group">
+                <div
+                  className="flex-1 bg-[#000000] flex items-center justify-center p-2 relative overflow-hidden group"
+                  style={{ containerType: "size" } as React.CSSProperties}
+                >
                   {dmsScreenSrc ? (
-                    <img
-                      src={dmsScreenSrc}
-                      alt="DMS Remote Screen"
-                      className="max-w-full max-h-full object-contain rounded border border-[#111827] shadow-md"
-                    />
+                    <div
+                      className="relative overflow-hidden rounded border border-[#111827] shadow-md"
+                      style={{
+                        width: "min(100cqw, calc(100cqh * 1360 / 768))",
+                        height: "min(100cqh, calc(100cqw * 768 / 1360))",
+                      }}
+                    >
+                      <img
+                        src={dmsScreenSrc}
+                        alt="Remote Desktop Live Screen"
+                        className="w-full h-full object-fill block select-none"
+                      />
+                      {liveCursor && (
+                        <div
+                          className="pointer-events-none absolute z-20 transition-all duration-150 ease-out"
+                          style={{
+                            left: `${Math.max(0, Math.min(100, (liveCursor.x / 1360) * 100))}%`,
+                            top: `${Math.max(0, Math.min(100, (liveCursor.y / 768) * 100))}%`,
+                          }}
+                        >
+                          {/* Click / Double-Click Ripple Animation */}
+                          {(liveCursor.kind === "click" || liveCursor.kind === "dblclick") &&
+                            cursorNow - liveCursor.at < 2500 && (
+                              <span
+                                key={`ripple-${liveCursor.seq}`}
+                                className={`absolute -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-full border-2 animate-ping ${
+                                  liveCursor.kind === "dblclick"
+                                    ? "border-[#F59E0B] bg-[#F59E0B]/20"
+                                    : "border-[#EF4444] bg-[#EF4444]/20"
+                                }`}
+                              />
+                            )}
+                          {/* Crisp SVG Cursor Pointer Tip at Exact Coordinate */}
+                          <svg
+                            width="20"
+                            height="20"
+                            viewBox="0 0 24 24"
+                            className="drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)] -translate-x-[2px] -translate-y-[2px]"
+                          >
+                            <path
+                              d="M3 2L19 12L12 14L15 21L12 22L9 15L4 19Z"
+                              fill={liveCursor.kind === "dblclick" ? "#FBBF24" : "#22D3EE"}
+                              stroke="#000000"
+                              strokeWidth="1.8"
+                            />
+                          </svg>
+                          <div className="mt-0.5 ml-3 px-1.5 py-0.5 rounded bg-[#000000]/85 border border-[#374151] text-[9px] font-mono text-[#E5E7EB] whitespace-nowrap">
+                            {liveCursor.kind === "dblclick"
+                              ? "2x Click"
+                              : liveCursor.kind === "click"
+                              ? "Click"
+                              : "Move"}{" "}
+                            ({liveCursor.x},{liveCursor.y})
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   ) : (
                     <div className="flex flex-col items-center justify-center gap-3 text-[#9CA3AF] text-xs">
                       <RefreshCw className="w-7 h-7 text-[#22D3EE] animate-spin" />
@@ -1602,9 +1679,11 @@ export default function RpaMasterHubPage() {
                       </span>
                     </div>
                   )}
-                  <div className="absolute bottom-3 left-4 px-2 py-1 bg-[#000000]/80 rounded text-[10px] font-mono text-[#9CA3AF] border border-[#1F2937]">
+                  <div className="absolute bottom-3 left-4 px-2 py-1 bg-[#000000]/80 rounded text-[10px] font-mono text-[#9CA3AF] border border-[#1F2937] z-30">
                     Host: {dmsActiveServer}
-                    {dmsActiveIp ? ` (${dmsActiveIp})` : ""} • {dmsScreenSrc ? "Instant Live Feed Active" : "Connecting..."}
+                    {dmsActiveIp ? ` (${dmsActiveIp})` : ""} •{" "}
+                    {dmsScreenSrc ? "Instant Live Feed Active" : "Connecting..."}
+                    {liveCursor ? ` • Cursor (${liveCursor.x}, ${liveCursor.y})` : ""}
                   </div>
                 </div>
               </div>
