@@ -47,6 +47,7 @@ import {
   RotateCcw,
   AlertCircle,
   Radio,
+  FileSpreadsheet,
 } from "lucide-react";
 
 function showSideAlert(message: string, type: "success" | "error" | "warning" | "info") {
@@ -140,8 +141,8 @@ export default function RpaMasterHubPage() {
   // Last execution output / feedback
   const [lastResult, setLastResult] = useState<any>(null);
 
-  // Unified Live Stream Modal State (supports both DMS & Email Dispatch)
-  const [liveStreamMode, setLiveStreamMode] = useState<"dms" | "email">("dms");
+  // Unified Live Stream Modal State (supports DMS, Email Dispatch & Suwalka Merge Excel)
+  const [liveStreamMode, setLiveStreamMode] = useState<"dms" | "email" | "merge">("dms");
   const [liveStreamTarget, setLiveStreamTarget] = useState<string>("");
   const [isDmsModalOpen, setIsDmsModalOpen] = useState(false);
   const [isDmsRunning, setIsDmsRunning] = useState(false);
@@ -214,15 +215,29 @@ export default function RpaMasterHubPage() {
     return s;
   };
 
-  const handleLaunchLiveStream = (mode: "dms" | "email", overrideShortcut?: string) => {
+  const handleLaunchLiveStream = (mode: "dms" | "email" | "merge", overrideShortcut?: string) => {
+    const isMergeMode = mode === "merge";
     const isEmailMode = mode === "email";
-    const defaultAll = isEmailMode ? "ALL_ACTIVE_EMAIL_SERVERS" : "ALL_ACTIVE_DMS_SERVERS";
+    const modeLabel = isMergeMode ? "Merge Excel" : isEmailMode ? "Email" : "DMS";
+    const defaultAll = isMergeMode
+      ? "ALL_ACTIVE_MERGE_SERVERS"
+      : isEmailMode
+      ? "ALL_ACTIVE_EMAIL_SERVERS"
+      : "ALL_ACTIVE_DMS_SERVERS";
     const requestedTarget =
       overrideShortcut ||
-      (isEmailMode ? schedulerParams.emailShortcut : schedulerParams.dmsShortcut) ||
+      (isMergeMode
+        ? /suwalka|outstanding/i.test(schedulerParams.emailShortcut || "")
+          ? schedulerParams.emailShortcut
+          : ""
+        : isEmailMode
+        ? schedulerParams.emailShortcut
+        : schedulerParams.dmsShortcut) ||
       defaultAll;
     const activeCount = servers.filter((s) =>
-      Boolean(s.is_active) && (isEmailMode ? Boolean(s.is_email_active) : Boolean(s.is_dms_active))
+      isMergeMode
+        ? Boolean(s.is_active) && /suwalka|outstanding|startup1/i.test(`${s.shortcut_name || ""} ${s.server_name || ""}`)
+        : Boolean(s.is_active) && (isEmailMode ? Boolean(s.is_email_active) : Boolean(s.is_dms_active))
     ).length;
 
     cleanupDmsStream();
@@ -233,7 +248,7 @@ export default function RpaMasterHubPage() {
     setLiveStreamTarget(requestedTarget);
     setDmsActiveServer(
       requestedTarget === defaultAll
-        ? `All Active ${isEmailMode ? "Email" : "DMS"} (${activeCount})`
+        ? `All Active ${modeLabel} (${activeCount})`
         : requestedTarget
     );
     setDmsActiveIp("");
@@ -247,16 +262,22 @@ export default function RpaMasterHubPage() {
     setDmsCompleted(false);
     setDmsError(null);
     setDmsStep(1);
-    setDmsStepTitle(isEmailMode ? "RDP & ERP Launch" : "RDP & Session Init");
+    setDmsStepTitle(
+      isMergeMode ? "RDP & Accounts Login" : isEmailMode ? "RDP & ERP Launch" : "RDP & Session Init"
+    );
     setDmsStepDetail(
-      isEmailMode
+      isMergeMode
+        ? "Connecting RemoteApp, logging into Accounts Module & cleaning Downloads folder..."
+        : isEmailMode
         ? "Connecting to FreeRDP & launching Gateway of Software..."
         : "Connecting to FreeRDP session & preparing Xvfb display..."
     );
     setDmsLogs([
-      `⚡ [LIVE STREAM] Initializing live ${isEmailMode ? "Email 2-Mail" : "DMS"} pipeline for: ${
+      `⚡ [LIVE STREAM] Initializing live ${
+        isMergeMode ? "Suwalka 5-Sheet Merge Excel" : isEmailMode ? "Email 2-Mail" : "DMS"
+      } pipeline for: ${
         requestedTarget === defaultAll
-          ? `All Active ${isEmailMode ? "Email" : "DMS"} Servers (${activeCount})`
+          ? `All Active ${modeLabel} Servers (${activeCount})`
           : requestedTarget
       }`,
     ]);
@@ -274,7 +295,11 @@ export default function RpaMasterHubPage() {
 
     const df = toRpaShortDate(schedulerParams.emailDateFrom);
     const du = toRpaShortDate(schedulerParams.emailDateUpto);
-    const streamUrl = isEmailMode
+    const streamUrl = isMergeMode
+      ? `${baseUrl}/api/rpa/vynfinance-merge/live-stream?shortcut=${encodeURIComponent(requestedTarget)}&compcode=${encodeURIComponent(compCode)}${
+          df ? `&dateFrom=${encodeURIComponent(df)}` : ""
+        }${du ? `&dateUpto=${encodeURIComponent(du)}` : ""}`
+      : isEmailMode
       ? `${baseUrl}/api/rpa/vynfinance-email/live-stream?shortcut=${encodeURIComponent(requestedTarget)}&compcode=${encodeURIComponent(compCode)}${
           df ? `&dateFrom=${encodeURIComponent(df)}` : ""
         }${du ? `&dateUpto=${encodeURIComponent(du)}` : ""}`
@@ -309,19 +334,26 @@ export default function RpaMasterHubPage() {
         }
 
         if (evtType === "server") {
-          setDmsActiveServer(data.shortcut || data.serverName || (isEmailMode ? "Email Server" : "DMS Server"));
+          const srvLabel = data.shortcut || data.serverName || `${modeLabel} Server`;
+          setDmsActiveServer(srvLabel);
           setDmsActiveIp(data.serverIp || "");
           if (Array.isArray(data.servers)) setDmsServerQueue(data.servers);
           setDmsServerProgress({
             index: data.serverIndex || 1,
             total: data.totalServers || 1,
           });
+          // If email batch hits a Suwalka server, switch modal stepper automatically to 5-Sheet Merge view
+          if (/suwalka|outstanding/i.test(srvLabel) && mode !== "dms") {
+            setLiveStreamMode("merge");
+          }
           // Clear previous server's screenshot immediately so next server IP connection is clearly visible
           lastSseFrameAtRef.current = 0;
           setDmsScreenSrc(null);
           setLiveCursor(null);
           setDmsStep(1);
-          setDmsStepTitle(isEmailMode ? "RDP & ERP Launch" : "RDP & Session Init");
+          setDmsStepTitle(
+            isMergeMode ? "RDP & Accounts Login" : isEmailMode ? "RDP & ERP Launch" : "RDP & Session Init"
+          );
           setDmsStepDetail(
             `Connecting Server ${data.serverIndex || 1}/${data.totalServers || 1}: ${data.serverName || data.shortcut}${
               data.serverIp ? ` (${data.serverIp})` : ""
@@ -351,23 +383,32 @@ export default function RpaMasterHubPage() {
           setDmsCompleted(true);
           setDmsStep(4);
           setDmsStepTitle(
-            isEmailMode
+            isMergeMode
+              ? "5-Sheet Excel Merge & Email Dispatched Successfully!"
+              : isEmailMode
               ? "Email Dispatch Automation Completed Successfully!"
               : "DMS Sync Automation Completed Successfully!"
           );
           setDmsStepDetail(
             data.message ||
-              (isEmailMode ? "All active Email servers dispatched." : "All active DMS databases synced.")
+              (isMergeMode
+                ? "All 5 Suwalka Excel sheets merged and emailed."
+                : isEmailMode
+                ? "All active Email servers dispatched."
+                : "All active DMS databases synced.")
           );
           setDmsLogs((prev) => [
             ...prev,
-            `🎉 [COMPLETED] ${data.message || `${isEmailMode ? "Email Dispatch" : "DMS Sync"} Automation Completed!`}`,
+            `🎉 [COMPLETED] ${
+              data.message ||
+              `${isMergeMode ? "Suwalka 5-Sheet Merge Excel" : isEmailMode ? "Email Dispatch" : "DMS Sync"} Automation Completed!`
+            }`,
           ]);
           cleanupDmsStream();
           fetchServers();
         } else if (evtType === "error" || (data.completed && data.success === false)) {
           dmsStreamEndedRef.current = true;
-          const errMsg = data.message || data.error || `An error occurred during ${isEmailMode ? "Email" : "DMS"} stream.`;
+          const errMsg = data.message || data.error || `An error occurred during ${modeLabel} stream.`;
           setDmsError(errMsg);
           setDmsLogs((prev) => [...prev, `❌ [ERROR] ${errMsg}`]);
           cleanupDmsStream();
@@ -641,7 +682,16 @@ export default function RpaMasterHubPage() {
   };
 
   const handleRunEmail = async (overrideShortcut?: string) => {
+    const chosen = overrideShortcut || schedulerParams.emailShortcut || "";
+    if (chosen && /suwalka|outstanding/i.test(chosen)) {
+      handleLaunchLiveStream("merge", chosen);
+      return;
+    }
     handleLaunchLiveStream("email", overrideShortcut);
+  };
+
+  const handleRunMergeExcel = async (overrideShortcut?: string) => {
+    handleLaunchLiveStream("merge", overrideShortcut);
   };
 
   const handleRunAttendance = async () => {
@@ -712,6 +762,35 @@ export default function RpaMasterHubPage() {
       Header: "RDP User",
       accessor: "rdp_username",
       Cell: ({ value }: any) => <span className="text-sm font-semibold">{value || "-"}</span>,
+    },
+    {
+      Header: "Pipeline Step",
+      accessor: "submit_action",
+      Cell: ({ row }: any) => {
+        const text = `${row.original.shortcut_name || ""} ${row.original.server_name || ""}`;
+        const isSuwalka = /suwalka|outstanding/i.test(text);
+        const isRana = /rana/i.test(text);
+        const isDmsOnly = !isSuwalka && !isRana && (/dms/i.test(row.original.submit_action || "") || Boolean(row.original.is_dms_active));
+        if (isSuwalka) {
+          return (
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#ECFDF5] dark:bg-[#064E3B]/40 text-[#059669] dark:text-[#6EE7B7] border border-[#A7F3D0] dark:border-[#065F46]">
+              <FileSpreadsheet className="w-3 h-3" /> 5-Sheet Merge Excel
+            </span>
+          );
+        }
+        if (isRana) {
+          return (
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#EFF6FF] dark:bg-[#1E3A8A]/40 text-[#2563EB] dark:text-[#93C5FD] border border-[#BFDBFE] dark:border-[#1E40AF]">
+              <Mail className="w-3 h-3" /> 2-Mail (Delv + BND)
+            </span>
+          );
+        }
+        return (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#FAF5FF] dark:bg-[#3B0764]/40 text-[#9333EA] dark:text-[#D8B4FE] border border-[#E9D5FF] dark:border-[#581C87]">
+            <Radio className="w-3 h-3" /> {isDmsOnly ? "DMS Master + DMSYNC" : "Standard VYNFINANCE"}
+          </span>
+        );
+      },
     },
     {
       Header: "DMS Sync",
@@ -860,6 +939,15 @@ export default function RpaMasterHubPage() {
               title="Run Email for this server now"
             >
               <Mail className="w-3 h-3 mr-1" /> Email
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-8 px-2.5 text-xs font-bold text-[#059669] hover:text-[#047857] hover:bg-[#ECFDF5] dark:hover:bg-[#064E3B]/40 border-[#A7F3D0]"
+              onClick={() => handleRunMergeExcel(row.original.shortcut_name)}
+              title="Run & live screencast 5-Sheet Merge Excel (Suwalka)"
+            >
+              <FileSpreadsheet className="w-3 h-3 mr-1" /> Merge Excel
             </Button>
             <Button
               size="sm"
@@ -1408,18 +1496,40 @@ export default function RpaMasterHubPage() {
                   )}
                 </span>
                 <span className="font-extrabold text-sm tracking-wide text-white uppercase flex items-center gap-1.5">
-                  {liveStreamMode === "email" ? (
+                  {liveStreamMode === "merge" ? (
+                    <FileSpreadsheet className="w-4 h-4 text-[#34D399]" />
+                  ) : liveStreamMode === "email" ? (
                     <Mail className="w-4 h-4 text-[#60A5FA]" />
                   ) : (
                     <Radio className="w-4 h-4 text-[#C084FC]" />
                   )}
-                  {liveStreamMode === "email" ? "Email Dispatch Live Screencast" : "DMS Live Screencast"}
+                  {liveStreamMode === "merge"
+                    ? "Suwalka 5-Sheet Merge Excel Screencast"
+                    : liveStreamMode === "email"
+                    ? "Email Dispatch Live Screencast"
+                    : "DMS Live Screencast"}
                 </span>
               </div>
 
               <div className="hidden sm:flex items-center gap-2 text-xs bg-[#1F2937] px-2.5 py-1 rounded-md border border-[#374151]">
-                <Server className={`w-3.5 h-3.5 ${liveStreamMode === "email" ? "text-[#60A5FA]" : "text-[#C084FC]"}`} />
-                <span className={`font-mono ${liveStreamMode === "email" ? "text-[#BFDBFE]" : "text-[#E9D5FF]"}`}>
+                <Server
+                  className={`w-3.5 h-3.5 ${
+                    liveStreamMode === "merge"
+                      ? "text-[#34D399]"
+                      : liveStreamMode === "email"
+                      ? "text-[#60A5FA]"
+                      : "text-[#C084FC]"
+                  }`}
+                />
+                <span
+                  className={`font-mono ${
+                    liveStreamMode === "merge"
+                      ? "text-[#A7F3D0]"
+                      : liveStreamMode === "email"
+                      ? "text-[#BFDBFE]"
+                      : "text-[#E9D5FF]"
+                  }`}
+                >
                   {dmsServerProgress.total > 1
                     ? `[${dmsServerProgress.index}/${dmsServerProgress.total}] ${dmsActiveServer}`
                     : dmsActiveServer || "Active Server"}
@@ -1430,12 +1540,18 @@ export default function RpaMasterHubPage() {
               {isDmsRunning && (
                 <span
                   className={`text-[11px] font-semibold px-2 py-0.5 rounded border animate-pulse ${
-                    liveStreamMode === "email"
+                    liveStreamMode === "merge"
+                      ? "bg-[#059669]/25 text-[#6EE7B7] border-[#10B981]/40"
+                      : liveStreamMode === "email"
                       ? "bg-[#2563EB]/25 text-[#93C5FD] border-[#3B82F6]/40"
                       : "bg-[#9333EA]/25 text-[#D8B4FE] border-[#A855F7]/40"
                   }`}
                 >
-                  {liveStreamMode === "email" ? "DISPATCHING LIVE" : "SYNCING LIVE"}
+                  {liveStreamMode === "merge"
+                    ? "MERGING EXCEL LIVE"
+                    : liveStreamMode === "email"
+                    ? "DISPATCHING LIVE"
+                    : "SYNCING LIVE"}
                 </span>
               )}
             </div>
@@ -1513,7 +1629,14 @@ export default function RpaMasterHubPage() {
               </div>
             )}
             <div className="grid grid-cols-4 gap-2 mb-2">
-              {(liveStreamMode === "email"
+              {(liveStreamMode === "merge"
+                ? [
+                    { no: 1, label: "RDP & Accounts Login" },
+                    { no: 2, label: "Sheet 1/5: Outstanding" },
+                    { no: 3, label: "Sheets 2-5 Export & Merge" },
+                    { no: 4, label: "5/5 Verify & SMTP Email" },
+                  ]
+                : liveStreamMode === "email"
                 ? [
                     { no: 1, label: "RDP & ERP Launch" },
                     { no: 2, label: "Accounts Login" },
@@ -1536,7 +1659,9 @@ export default function RpaMasterHubPage() {
                       isPassed
                         ? "bg-[#064E3B]/40 border-[#065F46] text-[#6EE7B7]"
                         : isCurrent
-                        ? liveStreamMode === "email"
+                        ? liveStreamMode === "merge"
+                          ? "bg-[#064E3B]/60 border-[#10B981] text-[#D1FAE5]"
+                          : liveStreamMode === "email"
                           ? "bg-[#1E3A8A]/50 border-[#2563EB] text-[#DBEAFE]"
                           : "bg-[#581C87]/40 border-[#9333EA] text-[#E9D5FF]"
                         : "bg-[#1E293B]/40 border-[#1F2937] text-[#6B7280]"
@@ -1547,7 +1672,9 @@ export default function RpaMasterHubPage() {
                         isPassed
                           ? "bg-[#10B981] text-[#000000]"
                           : isCurrent
-                          ? liveStreamMode === "email"
+                          ? liveStreamMode === "merge"
+                            ? "bg-[#10B981] text-white animate-pulse"
+                            : liveStreamMode === "email"
                             ? "bg-[#3B82F6] text-white animate-pulse"
                             : "bg-[#A855F7] text-white animate-pulse"
                           : "bg-[#1F2937] text-[#9CA3AF]"
@@ -1769,7 +1896,9 @@ export default function RpaMasterHubPage() {
                   <CheckCircle2 className="w-4 h-4" />
                   <span>
                     {dmsStepDetail ||
-                      (liveStreamMode === "email"
+                      (liveStreamMode === "merge"
+                        ? "5-Sheet Excel Merge & Email Dispatched Successfully"
+                        : liveStreamMode === "email"
                         ? "Email Dispatch Process Completed Successfully"
                         : "DMS Sync Process Completed Successfully")}
                   </span>
@@ -1814,7 +1943,9 @@ export default function RpaMasterHubPage() {
               <Button
                 size="sm"
                 className={`h-8 text-xs text-white font-bold px-4 ${
-                  liveStreamMode === "email"
+                  liveStreamMode === "merge"
+                    ? "bg-[#059669] hover:bg-[#047857]"
+                    : liveStreamMode === "email"
                     ? "bg-[#2563EB] hover:bg-[#1D4ED8]"
                     : "bg-[#9333EA] hover:bg-[#7E22CE]"
                 }`}
