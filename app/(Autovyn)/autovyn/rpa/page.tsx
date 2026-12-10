@@ -86,6 +86,7 @@ interface ServerRecord {
   is_active?: boolean | number;
   is_dms_active?: boolean | number;
   is_email_active?: boolean | number;
+  is_merge_active?: boolean | number;
   last_run_at?: string;
   last_run_status?: string;
   last_error_log?: string;
@@ -119,6 +120,7 @@ export default function RpaMasterHubPage() {
     is_active: true,
     is_dms_active: false,
     is_email_active: true,
+    is_merge_active: false,
   });
 
   // Password visibility states
@@ -136,7 +138,7 @@ export default function RpaMasterHubPage() {
   });
 
   // Loading indicator for row-level process toggle
-  const [togglingServerProcess, setTogglingServerProcess] = useState<{ id: number; process: "dms" | "email" } | null>(null);
+  const [togglingServerProcess, setTogglingServerProcess] = useState<{ id: number; process: "dms" | "email" | "merge" } | null>(null);
 
   // Last execution output / feedback
   const [lastResult, setLastResult] = useState<any>(null);
@@ -236,7 +238,7 @@ export default function RpaMasterHubPage() {
       defaultAll;
     const activeCount = servers.filter((s) =>
       isMergeMode
-        ? Boolean(s.is_active) && /suwalka|outstanding|startup1/i.test(`${s.shortcut_name || ""} ${s.server_name || ""}`)
+        ? Boolean(s.is_active) && Boolean(s.is_merge_active)
         : Boolean(s.is_active) && (isEmailMode ? Boolean(s.is_email_active) : Boolean(s.is_dms_active))
     ).length;
 
@@ -507,6 +509,7 @@ export default function RpaMasterHubPage() {
       is_active: true,
       is_dms_active: false,
       is_email_active: true,
+      is_merge_active: false,
     });
     setShowRdpPass(false);
     setShowAppPass(false);
@@ -534,6 +537,7 @@ export default function RpaMasterHubPage() {
       is_active: Boolean(srv.is_active),
       is_dms_active: Boolean(srv.is_dms_active),
       is_email_active: Boolean(srv.is_email_active),
+      is_merge_active: Boolean(srv.is_merge_active),
     });
     setShowRdpPass(false);
     setShowAppPass(false);
@@ -575,6 +579,7 @@ export default function RpaMasterHubPage() {
         is_active: formData.is_active ? 1 : 0,
         is_dms_active: formData.is_dms_active ? 1 : 0,
         is_email_active: formData.is_email_active ? 1 : 0,
+        is_merge_active: formData.is_merge_active ? 1 : 0,
       };
 
       if (isEditing && editingId) {
@@ -643,15 +648,15 @@ export default function RpaMasterHubPage() {
     }
   };
 
-  // Toggle individual process (DMS Sync or Email Dispatch) for a specific server row
-  const handleToggleServerProcess = async (id: number, process: "dms" | "email") => {
+  // Toggle individual process (DMS Sync, Email Dispatch or Merge Excel) for a specific server row
+  const handleToggleServerProcess = async (id: number, process: "dms" | "email" | "merge") => {
     setTogglingServerProcess({ id, process });
     try {
       // Optimistic update
       setServers((prev) =>
         prev.map((s) => {
           if (s.id === id) {
-            const flagKey = process === "dms" ? "is_dms_active" : "is_email_active";
+            const flagKey = process === "dms" ? "is_dms_active" : process === "merge" ? "is_merge_active" : "is_email_active";
             return {
               ...s,
               [flagKey]: !Boolean(s[flagKey]),
@@ -865,6 +870,42 @@ export default function RpaMasterHubPage() {
       },
     },
     {
+      Header: "Merge Excel",
+      accessor: "is_merge_active",
+      Cell: ({ row }: any) => {
+        const mergeActive = Boolean(row.original.is_merge_active);
+        const isToggling = togglingServerProcess?.id === row.original.id && togglingServerProcess?.process === "merge";
+        return (
+          <div
+            className={`flex items-center gap-2 cursor-pointer select-none py-1 ${
+              isToggling ? "opacity-50 pointer-events-none" : ""
+            }`}
+            onClick={() => !isToggling && handleToggleServerProcess(row.original.id, "merge")}
+            title={mergeActive ? "Merge Excel is ON (Click to turn OFF)" : "Merge Excel is OFF (Click to turn ON)"}
+          >
+            <div
+              className={`relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors duration-200 ease-in-out ${
+                mergeActive ? "bg-[#059669] shadow-sm shadow-[#A7F3D0] dark:shadow-none" : "bg-[#D1D5DB] dark:bg-[#374151]"
+              }`}
+            >
+              <span
+                className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-md transition duration-200 ease-in-out ${
+                  mergeActive ? "translate-x-5" : "translate-x-0.5"
+                }`}
+              />
+            </div>
+            <span
+              className={`text-xs font-bold uppercase tracking-wider ${
+                mergeActive ? "text-[#059669] dark:text-[#34D399]" : "text-[#9CA3AF] dark:text-[#6B7280]"
+              }`}
+            >
+              {mergeActive ? "ON" : "OFF"}
+            </span>
+          </div>
+        );
+      },
+    },
+    {
       Header: "Server Status",
       accessor: "is_active",
       Cell: ({ row }: any) => {
@@ -1003,6 +1044,15 @@ export default function RpaMasterHubPage() {
               <Button
                 variant="save"
                 className="font-semibold text-xs h-9 flex items-center gap-1.5 shadow bg-[#059669] hover:bg-[#047857]"
+                onClick={() => handleRunMergeExcel()}
+                title="Run 5-Sheet Merge Excel on all servers where Merge Excel is ON"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" /> Run Merge Excel
+              </Button>
+
+              <Button
+                variant="save"
+                className="font-semibold text-xs h-9 flex items-center gap-1.5 shadow bg-[#059669] hover:bg-[#047857]"
                 onClick={handleRunAll}
                 title="Run all active remote app servers in sequence"
               >
@@ -1034,6 +1084,10 @@ export default function RpaMasterHubPage() {
             <div className="text-[#2563EB] dark:text-[#60A5FA] flex items-center gap-1.5">
               <Mail className="w-4 h-4 text-[#2563EB]" />
               <span>Email Active :- {servers.filter((s) => s.is_active && s.is_email_active).length}</span>
+            </div>
+            <div className="text-[#059669] dark:text-[#34D399] flex items-center gap-1.5">
+              <FileSpreadsheet className="w-4 h-4 text-[#059669]" />
+              <span>Merge Active :- {servers.filter((s) => s.is_active && s.is_merge_active).length}</span>
             </div>
             <div className="text-exit flex items-center gap-1.5">
               <XCircle className="w-4 h-4 text-[#DC2626]" />
@@ -1428,6 +1482,12 @@ export default function RpaMasterHubPage() {
                   name="is_email_active"
                   label="Enable Email Dispatch for this Server"
                   value={formData.is_email_active}
+                  handleInputChange={handleInputChange}
+                />
+                <Acheckbox
+                  name="is_merge_active"
+                  label="Enable Merge Excel (5-Sheet) for this Server"
+                  value={formData.is_merge_active}
                   handleInputChange={handleInputChange}
                 />
               </div>
