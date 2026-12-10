@@ -290,8 +290,8 @@ export default function RpaMasterHubPage() {
       setCursorNow(Date.now());
     }, 1000);
 
-    // Light fallback check every 3s only if SSE frames haven't pushed yet
-    dmsScreenPollRef.current = setInterval(pollLatestScreenFrame, 3000);
+    // Light fallback check every 800ms only if SSE frames haven't pushed yet
+    dmsScreenPollRef.current = setInterval(pollLatestScreenFrame, 800);
 
     const df = toRpaShortDate(schedulerParams.emailDateFrom);
     const du = toRpaShortDate(schedulerParams.emailDateUpto);
@@ -1731,7 +1731,7 @@ export default function RpaMasterHubPage() {
                   </div>
                   <div className="flex items-center gap-2">
                     <span className="h-2 w-2 rounded-full bg-[#10B981] animate-pulse"></span>
-                    <span className="text-[11px] text-[#9CA3AF] font-mono">Instant SSE Stream (350ms + Cursor)</span>
+                    <span className="text-[11px] text-[#9CA3AF] font-mono">Live Video Stream (15 FPS • Instant Cursor)</span>
                   </div>
                 </div>
 
@@ -1754,7 +1754,7 @@ export default function RpaMasterHubPage() {
                       />
                       {liveCursor && (
                         <div
-                          className="pointer-events-none absolute z-20 transition-all duration-150 ease-out"
+                          className="pointer-events-none absolute z-20 transition-all duration-75 ease-linear"
                           style={{
                             left: `${Math.max(0, Math.min(100, (liveCursor.x / 1360) * 100))}%`,
                             top: `${Math.max(0, Math.min(100, (liveCursor.y / 768) * 100))}%`,
@@ -1809,7 +1809,7 @@ export default function RpaMasterHubPage() {
                   <div className="absolute bottom-3 left-4 px-2 py-1 bg-[#000000]/80 rounded text-[10px] font-mono text-[#9CA3AF] border border-[#1F2937] z-30">
                     Host: {dmsActiveServer}
                     {dmsActiveIp ? ` (${dmsActiveIp})` : ""} •{" "}
-                    {dmsScreenSrc ? "Instant Live Feed Active" : "Connecting..."}
+                    {dmsScreenSrc ? "Live 15 FPS Video Active" : "Connecting..."}
                     {liveCursor ? ` • Cursor (${liveCursor.x}, ${liveCursor.y})` : ""}
                   </div>
                 </div>
