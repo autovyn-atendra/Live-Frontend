@@ -71,6 +71,31 @@ function showSideAlert(message: string, type: "success" | "error" | "warning" | 
   });
 }
 
+interface EmailProcessDef {
+  id: string;
+  label: string;
+  shortLabel: string;
+  description: string;
+  color: string;
+}
+
+const DEFAULT_EMAIL_PROCESS_CATALOG: EmailProcessDef[] = [
+  {
+    id: "ICM_DELV_DATE",
+    label: "Mail 1: ICM Register (Delv.Date)",
+    shortLabel: "Delv.Date",
+    description: "Multi-Location (Ctrl+M) -> Module Integration -> Pre-Sales -> ICM Register -> Delv.Date -> E-Mail",
+    color: "#2563EB",
+  },
+  {
+    id: "ICM_BND",
+    label: "Mail 2: Cost-Sheet ICM (BND)",
+    shortLabel: "BND",
+    description: "Right Sidebar -> Cost-Sheet (ICM) -> ICM Register -> BND -> E-Mail",
+    color: "#7C3AED",
+  },
+];
+
 interface ServerRecord {
   id: number;
   server_name: string;
@@ -87,6 +112,7 @@ interface ServerRecord {
   is_dms_active?: boolean | number;
   is_email_active?: boolean | number;
   is_merge_active?: boolean | number;
+  email_processes?: string[];
   last_run_at?: string;
   last_run_status?: string;
   last_error_log?: string;
@@ -121,6 +147,7 @@ export default function RpaMasterHubPage() {
     is_dms_active: false,
     is_email_active: true,
     is_merge_active: false,
+    email_processes: ["ICM_DELV_DATE", "ICM_BND"] as string[],
   });
 
   // Password visibility states
@@ -139,6 +166,8 @@ export default function RpaMasterHubPage() {
 
   // Loading indicator for row-level process toggle
   const [togglingServerProcess, setTogglingServerProcess] = useState<{ id: number; process: "dms" | "email" | "merge" } | null>(null);
+  const [togglingEmailProcess, setTogglingEmailProcess] = useState<{ id: number; processId: string } | null>(null);
+  const [emailProcessCatalog, setEmailProcessCatalog] = useState<EmailProcessDef[]>(DEFAULT_EMAIL_PROCESS_CATALOG);
 
   // Last execution output / feedback
   const [lastResult, setLastResult] = useState<any>(null);
@@ -488,8 +517,21 @@ export default function RpaMasterHubPage() {
     }
   };
 
+  const fetchEmailProcessCatalog = async () => {
+    try {
+      const res = await axios.get(`${baseUrl}/api/rpa/vynfinance/email-processes`, {
+        headers: { compcode: compCode },
+        params: { compcode: compCode },
+      });
+      if (res.data?.success && Array.isArray(res.data.processes) && res.data.processes.length > 0) {
+        setEmailProcessCatalog(res.data.processes);
+      }
+    } catch (_) {}
+  };
+
   useEffect(() => {
     fetchServers();
+    fetchEmailProcessCatalog();
   }, [compCode]);
 
   const resetForm = () => {
@@ -510,6 +552,7 @@ export default function RpaMasterHubPage() {
       is_dms_active: false,
       is_email_active: true,
       is_merge_active: false,
+      email_processes: emailProcessCatalog.map((p) => p.id),
     });
     setShowRdpPass(false);
     setShowAppPass(false);
@@ -538,6 +581,11 @@ export default function RpaMasterHubPage() {
       is_dms_active: Boolean(srv.is_dms_active),
       is_email_active: Boolean(srv.is_email_active),
       is_merge_active: Boolean(srv.is_merge_active),
+      email_processes: Array.isArray(srv.email_processes)
+        ? srv.email_processes
+        : srv.is_email_active
+        ? emailProcessCatalog.map((p) => p.id)
+        : [],
     });
     setShowRdpPass(false);
     setShowAppPass(false);
@@ -580,6 +628,7 @@ export default function RpaMasterHubPage() {
         is_dms_active: formData.is_dms_active ? 1 : 0,
         is_email_active: formData.is_email_active ? 1 : 0,
         is_merge_active: formData.is_merge_active ? 1 : 0,
+        email_processes: Array.isArray(formData.email_processes) ? formData.email_processes : [],
       };
 
       if (isEditing && editingId) {
@@ -678,6 +727,40 @@ export default function RpaMasterHubPage() {
       await fetchServers();
     } finally {
       setTogglingServerProcess(null);
+    }
+  };
+
+  // Toggle individual Email Sub-Process checkbox (Delv.Date, BND, or future processes) for a specific server row
+  const handleToggleEmailProcess = async (id: number, processId: string) => {
+    setTogglingEmailProcess({ id, processId });
+    try {
+      setServers((prev) =>
+        prev.map((s) => {
+          if (s.id !== id) return s;
+          const cur = Array.isArray(s.email_processes) ? [...s.email_processes] : [];
+          const idx = cur.indexOf(processId);
+          if (idx >= 0) cur.splice(idx, 1);
+          else cur.push(processId);
+          return { ...s, email_processes: cur };
+        })
+      );
+
+      const res = await axios.post(
+        `${baseUrl}/api/rpa/vynfinance/servers/${id}/toggle-email-process`,
+        { processId },
+        { headers: { compcode: compCode } }
+      );
+      if (res.data?.success && Array.isArray(res.data.email_processes)) {
+        setServers((prev) =>
+          prev.map((s) => (s.id === id ? { ...s, email_processes: res.data.email_processes } : s))
+        );
+      }
+      showSideAlert(`Email process '${processId}' updated.`, "success");
+    } catch (err: any) {
+      showSideAlert(err.response?.data?.error || err.message || "Failed to toggle email process", "error");
+      await fetchServers();
+    } finally {
+      setTogglingEmailProcess(null);
     }
   };
 
@@ -865,6 +948,53 @@ export default function RpaMasterHubPage() {
             >
               {emailActive ? "ON" : "OFF"}
             </span>
+          </div>
+        );
+      },
+    },
+    {
+      Header: "Email Processes",
+      accessor: "email_processes",
+      Cell: ({ row }: any) => {
+        const enabledList: string[] = Array.isArray(row.original.email_processes) ? row.original.email_processes : [];
+        return (
+          <div className="flex flex-wrap items-center gap-1.5 py-0.5">
+            {emailProcessCatalog.map((proc) => {
+              const checked = enabledList.includes(proc.id);
+              const busy =
+                togglingEmailProcess?.id === row.original.id &&
+                togglingEmailProcess?.processId === proc.id;
+              return (
+                <button
+                  key={proc.id}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleToggleEmailProcess(row.original.id, proc.id)}
+                  title={`${proc.label} — ${checked ? "ON (Click to disable)" : "OFF (Click to enable)"}`}
+                  style={
+                    checked
+                      ? { backgroundColor: proc.color || "#2563EB", borderColor: proc.color || "#2563EB", color: "#FFFFFF" }
+                      : undefined
+                  }
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold border transition-all ${
+                    busy ? "opacity-50 cursor-wait" : "cursor-pointer"
+                  } ${
+                    checked
+                      ? "shadow-sm"
+                      : "bg-[#F3F4F6] dark:bg-[#1F2937] text-[#6B7280] dark:text-[#9CA3AF] border-[#D1D5DB] dark:border-[#374151] hover:border-[#9CA3AF]"
+                  }`}
+                >
+                  <span
+                    className={`w-3 h-3 rounded-sm inline-flex items-center justify-center text-[9px] font-extrabold ${
+                      checked ? "bg-white text-[#111827]" : "border border-[#9CA3AF] bg-transparent"
+                    }`}
+                  >
+                    {checked ? "✓" : ""}
+                  </span>
+                  <span>{proc.shortLabel}</span>
+                </button>
+              );
+            })}
           </div>
         );
       },
@@ -1490,6 +1620,41 @@ export default function RpaMasterHubPage() {
                   value={formData.is_merge_active}
                   handleInputChange={handleInputChange}
                 />
+              </div>
+
+              {/* Dynamic Email Processes Checkboxes (scales to future mail processes without adding DB columns) */}
+              <div className="pt-2 mt-2 border-t border-borderColor dark:border-borderColor-dark">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-[#2563EB] dark:text-[#60A5FA] block mb-1.5">
+                  Email Processes (Checked Mails Will Run For This Server)
+                </span>
+                <div className="flex flex-wrap items-center gap-4">
+                  {emailProcessCatalog.map((proc) => {
+                    const isChecked = Array.isArray(formData.email_processes) && formData.email_processes.includes(proc.id);
+                    return (
+                      <label
+                        key={proc.id}
+                        className="flex items-start gap-2 cursor-pointer select-none p-2 rounded border border-borderColor dark:border-borderColor-dark bg-white dark:bg-[#111827] hover:border-[#2563EB]"
+                      >
+                        <input
+                          type="checkbox"
+                          className="mt-0.5 h-4 w-4 accent-[#2563EB] cursor-pointer"
+                          checked={isChecked}
+                          onChange={() => {
+                            const cur = Array.isArray(formData.email_processes) ? [...formData.email_processes] : [];
+                            const idx = cur.indexOf(proc.id);
+                            if (idx >= 0) cur.splice(idx, 1);
+                            else cur.push(proc.id);
+                            handleInputChange("email_processes", cur);
+                          }}
+                        />
+                        <div className="flex flex-col">
+                          <span className="text-xs font-bold text-[#111827] dark:text-white">{proc.label}</span>
+                          <span className="text-[10px] text-[#6B7280] dark:text-[#9CA3AF]">{proc.description}</span>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
               </div>
             </div>
 
