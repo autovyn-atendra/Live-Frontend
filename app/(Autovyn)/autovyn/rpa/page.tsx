@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import Link from "next/link";
 import axios from "axios";
 import Swal from "sweetalert2";
 import { Button } from "@/components/ui/button";
@@ -48,6 +49,7 @@ import {
   AlertCircle,
   Radio,
   FileSpreadsheet,
+  Wand2,
 } from "lucide-react";
 
 function showSideAlert(message: string, type: "success" | "error" | "warning" | "info") {
@@ -1096,29 +1098,29 @@ export default function RpaMasterHubPage() {
             <Button
               size="sm"
               variant="outline"
-              className="h-8 px-2.5 text-xs font-bold text-[#9333EA] hover:text-[#7E22CE] hover:bg-[#FAF5FF] dark:hover:bg-[#3B0764]/40 border-[#E9D5FF]"
+              className="h-8 px-2.5 text-xs font-bold text-[#9333EA] hover:text-[#7E22CE] hover:bg-[#FAF5FF] dark:hover:bg-[#3B0764]/40 border-[#E9D5FF] flex"
               onClick={() => handleRunDms(row.original.shortcut_name)}
               title="Run DMS for this server now"
             >
-              <Play className="w-3 h-3 mr-1 fill-current" /> DMS
+              <Play className="w-3 h-3 mr-1 fill-current" /> <span>DMS</span>
             </Button>
             <Button
               size="sm"
               variant="outline"
-              className="h-8 px-2.5 text-xs font-bold text-[#2563EB] hover:text-[#1D4ED8] hover:bg-[#EFF6FF] dark:hover:bg-[#1E3A8A]/40 border-[#BFDBFE]"
+              className="h-8 px-2.5 text-xs font-bold text-[#2563EB] hover:text-[#1D4ED8] hover:bg-[#EFF6FF] dark:hover:bg-[#1E3A8A]/40 border-[#BFDBFE] flex"
               onClick={() => handleRunEmail(row.original.shortcut_name)}
               title="Run Email for this server now"
             >
-              <Mail className="w-3 h-3 mr-1" /> Email
+              <Mail className="w-3 h-3 mr-1" /> <span> Email</span>
             </Button>
             <Button
               size="sm"
               variant="outline"
-              className="h-8 px-2.5 text-xs font-bold text-[#059669] hover:text-[#047857] hover:bg-[#ECFDF5] dark:hover:bg-[#064E3B]/40 border-[#A7F3D0]"
+              className="h-8 px-2.5 text-xs font-bold text-[#059669] hover:text-[#047857] hover:bg-[#ECFDF5] dark:hover:bg-[#064E3B]/40 border-[#A7F3D0] flex"
               onClick={() => handleRunMergeExcel(row.original.shortcut_name)}
               title="Run & live screencast 5-Sheet Merge Excel (Suwalka)"
             >
-              <FileSpreadsheet className="w-3 h-3 mr-1" /> Merge Excel
+              <FileSpreadsheet className="w-3 h-3 mr-1" /> <span>Merge Excel</span>
             </Button>
             <Button
               size="sm"
@@ -1163,12 +1165,20 @@ export default function RpaMasterHubPage() {
             </div>
 
             <div className="flex items-center gap-2 flex-wrap">
+              <Link
+                href="/autovyn/rpa/studio"
+                className="font-semibold text-xs h-9 px-3 rounded inline-flex items-center gap-1.5 shadow bg-[#7C3AED] hover:bg-[#6D28D9] text-white transition"
+                title="Open No-Code Interactive RDP Recorder & Workflow Studio"
+              >
+                <Wand2 className="w-3.5 h-3.5" /> <span>No-Code Studio</span>
+              </Link>
+
               <Button
                 variant="save"
                 className="font-semibold text-xs h-9 flex items-center gap-1.5 shadow"
                 onClick={openCreateModal}
               >
-                <Plus className="w-3.5 h-3.5" /> Create
+                <Plus className="w-3.5 h-3.5" /> <span>Create</span>
               </Button>
 
               <Button
@@ -1177,7 +1187,7 @@ export default function RpaMasterHubPage() {
                 onClick={() => handleRunMergeExcel()}
                 title="Run 5-Sheet Merge Excel on all servers where Merge Excel is ON"
               >
-                <FileSpreadsheet className="w-3.5 h-3.5" /> Run Merge Excel
+                <FileSpreadsheet className="w-3.5 h-3.5" /> <span>Run Merge Excel</span>
               </Button>
 
               <Button
@@ -1233,10 +1243,10 @@ export default function RpaMasterHubPage() {
             <Button
               size="sm"
               variant="outline"
-              className="h-8 flex items-center gap-1 text-xs"
+              className="h-8 cursor-pointer flex items-center gap-1 text-xs flex"
               onClick={fetchServers}
             >
-              <RefreshCw className="w-3.5 h-3.5 mr-1" /> Refresh Table
+              <RefreshCw className="w-3.5 h-3.5 mr-1" /> <span> Refresh Table</span>
             </Button>
           </div>
         </div>
@@ -1427,10 +1437,10 @@ export default function RpaMasterHubPage() {
           <Button
             variant="save"
             size="sm"
-            className="text-xs h-7 flex items-center gap-1"
+            className="text-xs h-7 flex items-center gap-1 cursor-pointer "
             onClick={openCreateModal}
           >
-            <Plus className="w-3.5 h-3.5" /> Add Server
+            <Plus className="w-3.5 h-3.5" /> <span> Add Server</span>
           </Button>
         </div>
 
@@ -1790,7 +1800,7 @@ export default function RpaMasterHubPage() {
               <Button
                 size="sm"
                 variant="outline"
-                className="h-8 px-2.5 text-xs bg-[#1E293B] hover:bg-[#334155] border-[#334155] text-[#E5E7EB]"
+                className="h-8 px-2.5 text-xs bg-[#1E293B] hover:bg-[#334155] border-[#334155] text-[#E5E7EB] flex"
                 onClick={() => setShowScreenView(!showScreenView)}
                 title={showScreenView ? "Focus on Logs Only" : "Show Remote Screencast"}
               >
@@ -2147,7 +2157,7 @@ export default function RpaMasterHubPage() {
               <Button
                 size="sm"
                 variant="outline"
-                className="h-8 text-xs bg-[#1F2937] hover:bg-[#374151] border-[#374151] text-[#E5E7EB]"
+                className="h-8 text-xs bg-[#1F2937] hover:bg-[#374151] border-[#374151] text-[#E5E7EB] flex"
                 onClick={() => handleLaunchLiveStream(liveStreamMode, liveStreamTarget || undefined)}
                 disabled={isDmsRunning}
               >
@@ -2158,7 +2168,7 @@ export default function RpaMasterHubPage() {
               <Button
                 size="sm"
                 variant="outline"
-                className="h-8 text-xs bg-[#1F2937] hover:bg-[#374151] border-[#374151] text-[#E5E7EB]"
+                className="h-8 text-xs bg-[#1F2937] hover:bg-[#374151] border-[#374151] text-[#E5E7EB] flex"
                 onClick={handleCopyLogs}
               >
                 <Copy className="w-3.5 h-3.5 mr-1" />
