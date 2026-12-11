@@ -236,6 +236,9 @@ export default function RpaAutomationStudioPage() {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const clickTimerRef = useRef<any>(null);
   const dragStartRef = useRef<{ x: number; y: number } | null>(null);
+  const lastWheelAtRef = useRef<number>(0);
+  const typeBufferRef = useRef<string>("");
+  const typeFlushTimerRef = useRef<any>(null);
 
   // Live Replay / Test Stream State
   const [isReplaying, setIsReplaying] = useState<boolean>(false);
@@ -492,12 +495,25 @@ export default function RpaAutomationStudioPage() {
 
   const handleRemoteWheel = (e: React.WheelEvent<HTMLImageElement>) => {
     if (!sessionId) return;
+    const now = Date.now();
+    if (now - lastWheelAtRef.current < 260) return;
+    lastWheelAtRef.current = now;
     const pt = mapCoords(e.clientX, e.clientY);
     if (!pt) return;
     sendStudioAction({ type: "scroll", x: pt.x, y: pt.y, deltaY: e.deltaY });
   };
 
   // Full Physical Keyboard Passthrough directly to Linux Desktop / Connected RDP
+  const flushTypeBuffer = () => {
+    if (typeFlushTimerRef.current) {
+      clearTimeout(typeFlushTimerRef.current);
+      typeFlushTimerRef.current = null;
+    }
+    const text = typeBufferRef.current;
+    typeBufferRef.current = "";
+    if (text) sendStudioAction({ type: "type", value: text });
+  };
+
   const handleRemoteKeyDown = async (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (!sessionId || !isDirectKeyboardOn) return;
     const k = e.key;
@@ -525,6 +541,7 @@ export default function RpaAutomationStudioPage() {
     };
 
     if (e.ctrlKey || e.altKey) {
+      flushTypeBuffer();
       const base = specialMap[k] || (k.length === 1 ? k.toLowerCase() : k);
       const mods: string[] = [];
       if (e.ctrlKey) mods.push("Control_L");
@@ -534,12 +551,15 @@ export default function RpaAutomationStudioPage() {
     }
 
     if (specialMap[k] || /^F\d{1,2}$/.test(k)) {
+      flushTypeBuffer();
       await sendStudioAction({ type: "key", key: specialMap[k] || k });
       return;
     }
 
     if (k.length === 1) {
-      await sendStudioAction({ type: "type", value: k });
+      typeBufferRef.current += k;
+      if (typeFlushTimerRef.current) clearTimeout(typeFlushTimerRef.current);
+      typeFlushTimerRef.current = setTimeout(flushTypeBuffer, 75);
     }
   };
 
