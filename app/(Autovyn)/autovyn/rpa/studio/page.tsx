@@ -172,6 +172,9 @@ export default function RpaAutomationStudioPage() {
   const [runs, setRuns] = useState<RunAuditRecord[]>([]);
   const [isLoadingData, setIsLoadingData] = useState(false);
 
+  // Backend Studio API status check
+  const [studioApiOfflineMsg, setStudioApiOfflineMsg] = useState<string | null>(null);
+
   // Builder Form State
   const [editingId, setEditingId] = useState<number | null>(null);
   const [wfLabel, setWfLabel] = useState<string>("");
@@ -219,24 +222,43 @@ export default function RpaAutomationStudioPage() {
 
   const fetchAllStudioData = async () => {
     setIsLoadingData(true);
-    try {
-      const [srvRes, wfRes, runRes] = await Promise.all([
-        axios.get(`${baseUrl}/api/rpa/vynfinance/servers`, { headers }),
-        axios.get(`${baseUrl}/api/rpa/studio/workflows`, { headers }),
-        axios.get(`${baseUrl}/api/rpa/studio/runs?limit=20`, { headers }),
-      ]);
-      const srvList: ServerOption[] = srvRes.data?.servers || srvRes.data?.data || [];
+    setStudioApiOfflineMsg(null);
+    const reqConfig = { headers, params: { compcode: compCode } };
+
+    const [srvRes, wfRes, runRes] = await Promise.allSettled([
+      axios.get(`${baseUrl}/api/rpa/vynfinance/servers`, reqConfig),
+      axios.get(`${baseUrl}/api/rpa/studio/workflows`, reqConfig),
+      axios.get(`${baseUrl}/api/rpa/studio/runs?limit=20`, reqConfig),
+    ]);
+
+    if (srvRes.status === "fulfilled") {
+      const srvList: ServerOption[] = srvRes.value.data?.servers || srvRes.value.data?.data || [];
       setServers(srvList);
-      if (!selectedServerId && srvList.length > 0) {
+      if (srvList.length > 0 && (!selectedServerId || !srvList.some((s) => String(s.id) === String(selectedServerId)))) {
         setSelectedServerId(String(srvList[0].id));
       }
-      setWorkflows(wfRes.data?.workflows || []);
-      setRuns(runRes.data?.runs || []);
-    } catch (err: any) {
-      toastAlert(err?.response?.data?.error || err.message || "Failed to load Studio data", "error");
-    } finally {
-      setIsLoadingData(false);
+    } else {
+      toastAlert("Could not load RPA servers from backend.", "error");
     }
+
+    if (wfRes.status === "fulfilled") {
+      setWorkflows(wfRes.value.data?.workflows || []);
+    } else {
+      const status = (wfRes.reason as any)?.response?.status;
+      if (status === 404) {
+        setStudioApiOfflineMsg(
+          `Backend (${baseUrl}) par Studio API update nahi hui hai (404). Linux server par 'git pull origin main && pm2 restart rpa-backend' run karein.`
+        );
+      } else {
+        setStudioApiOfflineMsg((wfRes.reason as any)?.response?.data?.error || (wfRes.reason as any)?.message || "Studio backend unreachable.");
+      }
+    }
+
+    if (runRes.status === "fulfilled") {
+      setRuns(runRes.value.data?.runs || []);
+    }
+
+    setIsLoadingData(false);
   };
 
   useEffect(() => {
@@ -245,7 +267,7 @@ export default function RpaAutomationStudioPage() {
       if (sseRef.current) sseRef.current.close();
       if (replaySseRef.current) replaySseRef.current.close();
     };
-  }, []);
+  }, [compCode]);
 
   useEffect(() => {
     if (logBoxRef.current) {
@@ -729,6 +751,26 @@ export default function RpaAutomationStudioPage() {
             <RefreshCw className={`w-3 h-3 mr-1 ${isLoadingData ? "animate-spin" : ""}`} />
             Refresh
           </Button>
+        </div>
+
+        {/* Backend Status Warning if Studio API not pulled on server yet */}
+        {studioApiOfflineMsg && (
+          <div className="mt-2 rounded px-4 py-2.5 bg-[#FEF2F2] border border-[#FCA5A5] text-[#B91C1C] text-xs font-semibold flex flex-wrap items-center justify-between gap-2">
+            <span>⚠️ {studioApiOfflineMsg}</span>
+            <code className="px-2 py-1 rounded bg-white border border-[#FECACA] text-[#7F1D1D] text-[11px]">
+              cd /home/autovyn-uat/htdocs/uat.autovyn.com/project/rpa_backend &amp;&amp; git pull origin main &amp;&amp; pm2 restart rpa-backend
+            </code>
+          </div>
+        )}
+
+        {/* Quick 3-Step Visual Guide */}
+        <div className="mt-2 rounded px-4 py-2 bg-[#EFF6FF] dark:bg-[#0B1120] border border-[#BFDBFE] dark:border-[#1E293B] text-[11px] md:text-xs text-[#1E3A8A] dark:text-[#93C5FD] flex flex-wrap items-center gap-3">
+          <span className="font-bold">Kaise Use Karein:</span>
+          <span><strong>Step 1:</strong> Server chuno &rarr; <strong>Connect Interactive RDP</strong> dabao (ya neeche <strong>Box #2</strong> me Hindi/English likh kar Convert karo)</span>
+          <span>•</span>
+          <span><strong>Step 2:</strong> Screen par click karke Steps record karo</span>
+          <span>•</span>
+          <span><strong>Step 3:</strong> Right side me Name dalo &rarr; <strong>Save Workflow</strong> &rarr; <strong>Dry-Run / Live Test</strong> karo!</span>
         </div>
       </header>
 
