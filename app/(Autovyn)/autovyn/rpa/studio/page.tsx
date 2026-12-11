@@ -21,13 +21,17 @@ import {
   Clock,
   Copy,
   Eye,
+  FilePlus,
   FlaskConical,
+  FolderOpen,
   History,
+  Home,
   Keyboard,
   Monitor,
   MousePointerClick,
   Play,
   Plus,
+  Power,
   Radio,
   RefreshCw,
   Save,
@@ -36,9 +40,22 @@ import {
   Square,
   Terminal,
   Trash2,
+  Upload,
   Wand2,
   XCircle,
 } from "lucide-react";
+
+interface DesktopItem {
+  id: string;
+  name: string;
+  displayName: string;
+  kind: string;
+  host?: string;
+  port?: string;
+  serverId?: number | null;
+  pinnedOnDesktop: boolean;
+  size?: number;
+}
 
 interface ServerOption {
   id: number;
@@ -195,14 +212,30 @@ export default function RpaAutomationStudioPage() {
   // Interactive RDP Studio Session State
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [isConnectingRdp, setIsConnectingRdp] = useState<boolean>(false);
-  const [isRecordMode, setIsRecordMode] = useState<boolean>(true);
-  const [clickKind, setClickKind] = useState<"click" | "dblclick" | "rightclick">("click");
+  const [isRecordMode, setIsRecordMode] = useState<boolean>(false);
+  const [isDirectKeyboardOn, setIsDirectKeyboardOn] = useState<boolean>(true);
+  const [screenFocused, setScreenFocused] = useState<boolean>(false);
+  const [clickKind, setClickKind] = useState<"auto" | "click" | "dblclick" | "rightclick">("auto");
   const [screenImage, setScreenImage] = useState<string | null>(null);
   const [cursorInfo, setCursorInfo] = useState<{ x: number; y: number; kind?: string } | null>(null);
   const [studioLogs, setStudioLogs] = useState<string[]>([]);
   const [typeInputValue, setTypeInputValue] = useState<string>("");
   const [waitPromptText, setWaitPromptText] = useState<string>("PrintView");
   const [statusAnnouncement, setStatusAnnouncement] = useState<string>("");
+
+  // Linux Desktop Files & .rdp Shortcuts Manager State
+  const [desktopRdpFiles, setDesktopRdpFiles] = useState<DesktopItem[]>([]);
+  const [desktopUserFiles, setDesktopUserFiles] = useState<DesktopItem[]>([]);
+  const [newRdpName, setNewRdpName] = useState<string>("");
+  const [newRdpHost, setNewRdpHost] = useState<string>("");
+  const [newRdpPort, setNewRdpPort] = useState<string>("3389");
+  const [newRdpUser, setNewRdpUser] = useState<string>("Administrator");
+  const [newRdpAlias, setNewRdpAlias] = useState<string>("");
+  const [isCreatingRdp, setIsCreatingRdp] = useState<boolean>(false);
+  const fileUploadRef = useRef<HTMLInputElement | null>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const clickTimerRef = useRef<any>(null);
+  const dragStartRef = useRef<{ x: number; y: number } | null>(null);
 
   // Live Replay / Test Stream State
   const [isReplaying, setIsReplaying] = useState<boolean>(false);
@@ -225,10 +258,11 @@ export default function RpaAutomationStudioPage() {
     setStudioApiOfflineMsg(null);
     const reqConfig = { headers, params: { compcode: compCode } };
 
-    const [srvRes, wfRes, runRes] = await Promise.allSettled([
+    const [srvRes, wfRes, runRes, deskRes] = await Promise.allSettled([
       axios.get(`${baseUrl}/api/rpa/vynfinance/servers`, reqConfig),
       axios.get(`${baseUrl}/api/rpa/studio/workflows`, reqConfig),
       axios.get(`${baseUrl}/api/rpa/studio/runs?limit=20`, reqConfig),
+      axios.get(`${baseUrl}/api/rpa/studio/desktop-files`, reqConfig),
     ]);
 
     if (srvRes.status === "fulfilled") {
@@ -258,6 +292,11 @@ export default function RpaAutomationStudioPage() {
       setRuns(runRes.value.data?.runs || []);
     }
 
+    if (deskRes.status === "fulfilled") {
+      setDesktopRdpFiles(deskRes.value.data?.rdpFiles || []);
+      setDesktopUserFiles(deskRes.value.data?.userFiles || []);
+    }
+
     setIsLoadingData(false);
   };
 
@@ -279,9 +318,9 @@ export default function RpaAutomationStudioPage() {
     setStudioLogs((prev) => [...prev.slice(-250), msg]);
   };
 
-  // Start Interactive Live RDP Session
-  const handleStartInteractiveRdp = async () => {
-    if (!selectedServerId) {
+  // Open Clean Linux Desktop Home (ZERO auto-clicks, ZERO auto-RDP) or optional direct RDP
+  const handleStartInteractiveRdp = async (mode: "desktop" | "rdp" = "desktop") => {
+    if (mode === "rdp" && !selectedServerId) {
       toastAlert("Please select a target server first.", "warning");
       return;
     }
@@ -291,13 +330,21 @@ export default function RpaAutomationStudioPage() {
     }
     setIsConnectingRdp(true);
     setScreenImage(null);
-    setStudioLogs(["🚀 Starting interactive Linux RDP session (Xvfb + xfreerdp)..."]);
-    setStatusAnnouncement("Starting interactive RDP session");
+    setStudioLogs([
+      mode === "desktop"
+        ? "🖥️ Opening Clean Linux Desktop Home (100% Manual Control — ZERO auto-clicks)..."
+        : "🚀 Connecting direct RDP window (Manual Control)...",
+    ]);
+    setStatusAnnouncement(mode === "desktop" ? "Opening Linux Desktop Home" : "Connecting RDP");
 
     try {
       const res = await axios.post(
         `${baseUrl}/api/rpa/studio/session/start`,
-        { serverId: Number(selectedServerId), autoLogin },
+        {
+          mode,
+          serverId: selectedServerId ? Number(selectedServerId) : null,
+          autoLogin: false,
+        },
         { headers }
       );
       const sid = res.data?.sessionId;
@@ -322,7 +369,7 @@ export default function RpaAutomationStudioPage() {
             toastAlert(msg.message || "Interactive session error", "error");
             setIsConnectingRdp(false);
           } else if (msg.type === "closed") {
-            appendLog("🔌 RDP session closed.");
+            appendLog("🔌 Workspace session closed.");
             setSessionId(null);
             setIsConnectingRdp(false);
           }
@@ -333,7 +380,7 @@ export default function RpaAutomationStudioPage() {
         setIsConnectingRdp(false);
       };
     } catch (err: any) {
-      const errMsg = err?.response?.data?.error || err.message || "Could not start interactive RDP session.";
+      const errMsg = err?.response?.data?.error || err.message || "Could not start interactive session.";
       appendLog(`❌ ${errMsg}`);
       toastAlert(errMsg, "error");
       setIsConnectingRdp(false);
@@ -354,69 +401,243 @@ export default function RpaAutomationStudioPage() {
         await axios.post(`${baseUrl}/api/rpa/studio/session/${encodeURIComponent(sid)}/close`, {}, { headers });
       } catch (_) {}
     }
-    setStatusAnnouncement("Interactive RDP session closed");
+    setStatusAnnouncement("Workspace session closed");
   };
 
-  // Send Remote Click to Linux RDP & Auto-Record Step
-  const handleRemoteScreenClick = async (e: React.MouseEvent<HTMLImageElement>) => {
-    if (!sessionId || !imgRef.current) return;
-    const rect = imgRef.current.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
-    const realX = Math.round(((e.clientX - rect.left) / rect.width) * 1360);
-    const realY = Math.round(((e.clientY - rect.top) / rect.height) * 768);
-    setCursorInfo({ x: realX, y: realY, kind: clickKind });
-
+  const sendStudioAction = async (payload: Record<string, any>) => {
+    if (!sessionId) return null;
     try {
       const res = await axios.post(
         `${baseUrl}/api/rpa/studio/session/${encodeURIComponent(sessionId)}/input`,
-        {
-          type: clickKind,
-          x: realX,
-          y: realY,
-          record: isRecordMode,
-        },
+        { ...payload, record: isRecordMode },
         { headers }
       );
       if (res.data?.recordedStep) {
         setSteps((prev) => [...prev, res.data.recordedStep]);
         setStatusAnnouncement(`Recorded step: ${res.data.recordedStep.label}`);
       }
+      return res.data;
     } catch (err: any) {
-      toastAlert(err?.response?.data?.error || err.message || "Click dispatch failed", "error");
+      toastAlert(err?.response?.data?.error || err.message || "Action failed", "error");
+      return null;
+    }
+  };
+
+  const mapCoords = (clientX: number, clientY: number) => {
+    if (!imgRef.current) return null;
+    const rect = imgRef.current.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    return {
+      x: Math.max(0, Math.min(1360, Math.round(((clientX - rect.left) / rect.width) * 1360))),
+      y: Math.max(0, Math.min(768, Math.round(((clientY - rect.top) / rect.height) * 768))),
+    };
+  };
+
+  const handleScreenMouseDown = (e: React.MouseEvent<HTMLImageElement>) => {
+    if (viewportRef.current) viewportRef.current.focus();
+    const pt = mapCoords(e.clientX, e.clientY);
+    if (pt) dragStartRef.current = pt;
+  };
+
+  const handleScreenMouseUp = async (e: React.MouseEvent<HTMLImageElement>) => {
+    if (!sessionId) return;
+    const start = dragStartRef.current;
+    dragStartRef.current = null;
+    const end = mapCoords(e.clientX, e.clientY);
+    if (start && end && (Math.hypot(end.x - start.x, end.y - start.y) > 14) && e.button === 0) {
+      if (clickTimerRef.current) {
+        clearTimeout(clickTimerRef.current);
+        clickTimerRef.current = null;
+      }
+      await sendStudioAction({ type: "drag", x1: start.x, y1: start.y, x2: end.x, y2: end.y });
+    }
+  };
+
+  // Smart Mouse Handler: Single-Click vs Double-Click automatically like Windows!
+  const handleRemoteScreenClick = (e: React.MouseEvent<HTMLImageElement>) => {
+    if (viewportRef.current) viewportRef.current.focus();
+    if (!sessionId) return;
+    const pt = mapCoords(e.clientX, e.clientY);
+    if (!pt) return;
+    setCursorInfo({ x: pt.x, y: pt.y, kind: clickKind });
+
+    if (clickKind !== "auto") {
+      sendStudioAction({ type: clickKind, x: pt.x, y: pt.y });
+      return;
+    }
+
+    if (clickTimerRef.current) {
+      clearTimeout(clickTimerRef.current);
+      clickTimerRef.current = null;
+      setCursorInfo({ x: pt.x, y: pt.y, kind: "dblclick" });
+      sendStudioAction({ type: "dblclick", x: pt.x, y: pt.y });
+      return;
+    }
+
+    clickTimerRef.current = setTimeout(() => {
+      clickTimerRef.current = null;
+      sendStudioAction({ type: "click", x: pt.x, y: pt.y });
+    }, 210);
+  };
+
+  const handleRemoteContextMenu = async (e: React.MouseEvent<HTMLImageElement>) => {
+    e.preventDefault();
+    if (viewportRef.current) viewportRef.current.focus();
+    if (!sessionId) return;
+    const pt = mapCoords(e.clientX, e.clientY);
+    if (!pt) return;
+    setCursorInfo({ x: pt.x, y: pt.y, kind: "rightclick" });
+    await sendStudioAction({ type: "rightclick", x: pt.x, y: pt.y });
+  };
+
+  const handleRemoteWheel = (e: React.WheelEvent<HTMLImageElement>) => {
+    if (!sessionId) return;
+    const pt = mapCoords(e.clientX, e.clientY);
+    if (!pt) return;
+    sendStudioAction({ type: "scroll", x: pt.x, y: pt.y, deltaY: e.deltaY });
+  };
+
+  // Full Physical Keyboard Passthrough directly to Linux Desktop / Connected RDP
+  const handleRemoteKeyDown = async (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!sessionId || !isDirectKeyboardOn) return;
+    const k = e.key;
+    if (k === "Shift" || k === "Control" || k === "Alt" || k === "Meta" || k === "CapsLock" || k === "NumLock") {
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+
+    const specialMap: Record<string, string> = {
+      Enter: "Return",
+      Escape: "Escape",
+      Backspace: "BackSpace",
+      Delete: "Delete",
+      Tab: "Tab",
+      ArrowUp: "Up",
+      ArrowDown: "Down",
+      ArrowLeft: "Left",
+      ArrowRight: "Right",
+      Home: "Home",
+      End: "End",
+      PageUp: "Page_Up",
+      PageDown: "Page_Down",
+      " ": "space",
+    };
+
+    if (e.ctrlKey || e.altKey) {
+      const base = specialMap[k] || (k.length === 1 ? k.toLowerCase() : k);
+      const mods: string[] = [];
+      if (e.ctrlKey) mods.push("Control_L");
+      if (e.altKey) mods.push("Alt");
+      await sendStudioAction({ type: "key", key: `${mods.join("+")}+${base}` });
+      return;
+    }
+
+    if (specialMap[k] || /^F\d{1,2}$/.test(k)) {
+      await sendStudioAction({ type: "key", key: specialMap[k] || k });
+      return;
+    }
+
+    if (k.length === 1) {
+      await sendStudioAction({ type: "type", value: k });
+    }
+  };
+
+  // Linux Desktop File & .rdp Manager Handlers
+  const handleCreateRdpShortcut = async () => {
+    if (!newRdpName.trim() || !newRdpHost.trim()) {
+      toastAlert("Shortcut Name and Host IP are required.", "warning");
+      return;
+    }
+    setIsCreatingRdp(true);
+    try {
+      await axios.post(
+        `${baseUrl}/api/rpa/studio/desktop-files/rdp`,
+        {
+          name: newRdpName.trim(),
+          host: newRdpHost.trim(),
+          port: newRdpPort.trim() || "3389",
+          username: newRdpUser.trim(),
+          alias: newRdpAlias.trim(),
+        },
+        { headers }
+      );
+      toastAlert(`.rdp shortcut '${newRdpName}' added to Linux!`, "success");
+      setNewRdpName("");
+      setNewRdpHost("");
+      setNewRdpAlias("");
+      await fetchAllStudioData();
+      if (sessionId) await sendStudioAction({ type: "refresh_desktop" });
+    } catch (err: any) {
+      toastAlert(err?.response?.data?.error || err.message, "error");
+    } finally {
+      setIsCreatingRdp(false);
+    }
+  };
+
+  const handleToggleDesktopPin = async (item: DesktopItem) => {
+    try {
+      await axios.post(
+        `${baseUrl}/api/rpa/studio/desktop-files/pin`,
+        { id: item.id, pinned: !item.pinnedOnDesktop },
+        { headers }
+      );
+      await fetchAllStudioData();
+      if (sessionId) await sendStudioAction({ type: "refresh_desktop" });
+    } catch (err: any) {
+      toastAlert(err?.response?.data?.error || err.message, "error");
+    }
+  };
+
+  const handleUploadDesktopFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        await axios.post(
+          `${baseUrl}/api/rpa/studio/desktop-files/upload`,
+          {
+            fileName: file.name,
+            content: String(reader.result || ""),
+            isBase64: true,
+          },
+          { headers }
+        );
+        toastAlert(`Uploaded '${file.name}' to Linux Desktop!`, "success");
+        await fetchAllStudioData();
+        if (sessionId) await sendStudioAction({ type: "refresh_desktop" });
+      } catch (err: any) {
+        toastAlert(err?.response?.data?.error || err.message, "error");
+      }
+    };
+    reader.readAsDataURL(file);
+    e.target.value = "";
+  };
+
+  const handleDeleteDesktopItem = async (item: DesktopItem) => {
+    try {
+      await axios.delete(`${baseUrl}/api/rpa/studio/desktop-files`, {
+        headers,
+        params: { kind: item.kind === "rdp" ? "rdp" : "file", name: item.name },
+      });
+      toastAlert(`Removed '${item.name}' from Linux.`, "success");
+      await fetchAllStudioData();
+      if (sessionId) await sendStudioAction({ type: "refresh_desktop" });
+    } catch (err: any) {
+      toastAlert(err?.response?.data?.error || err.message, "error");
     }
   };
 
   const handleSendTextToRdp = async () => {
     if (!sessionId || !typeInputValue) return;
-    try {
-      const res = await axios.post(
-        `${baseUrl}/api/rpa/studio/session/${encodeURIComponent(sessionId)}/input`,
-        { type: "type", value: typeInputValue, record: isRecordMode },
-        { headers }
-      );
-      if (res.data?.recordedStep) {
-        setSteps((prev) => [...prev, res.data.recordedStep]);
-      }
-      setTypeInputValue("");
-    } catch (err: any) {
-      toastAlert(err?.response?.data?.error || err.message || "Send text failed", "error");
-    }
+    await sendStudioAction({ type: "type", value: typeInputValue });
+    setTypeInputValue("");
   };
 
   const handleSendKeyToRdp = async (keyName: string) => {
     if (!sessionId) return;
-    try {
-      const res = await axios.post(
-        `${baseUrl}/api/rpa/studio/session/${encodeURIComponent(sessionId)}/input`,
-        { type: "key", key: keyName, record: isRecordMode },
-        { headers }
-      );
-      if (res.data?.recordedStep) {
-        setSteps((prev) => [...prev, res.data.recordedStep]);
-      }
-    } catch (err: any) {
-      toastAlert(err?.response?.data?.error || err.message || "Send key failed", "error");
-    }
+    await sendStudioAction({ type: "key", key: keyName });
   };
 
   // Add Helper Macro Steps Directly
@@ -765,82 +986,118 @@ export default function RpaAutomationStudioPage() {
 
         {/* Quick 3-Step Visual Guide */}
         <div className="mt-2 rounded px-4 py-2 bg-[#EFF6FF] dark:bg-[#0B1120] border border-[#BFDBFE] dark:border-[#1E293B] text-[11px] md:text-xs text-[#1E3A8A] dark:text-[#93C5FD] flex flex-wrap items-center gap-3">
-          <span className="font-bold">Kaise Use Karein:</span>
-          <span><strong>Step 1:</strong> Server chuno &rarr; <strong>Connect Interactive RDP</strong> dabao (ya neeche <strong>Box #2</strong> me Hindi/English likh kar Convert karo)</span>
+          <span className="font-bold">100% Manual Workspace:</span>
+          <span><strong>1.</strong> Click <strong>Open Linux Desktop Home</strong> (Zero auto-click!)</span>
           <span>•</span>
-          <span><strong>Step 2:</strong> Screen par click karke Steps record karo</span>
+          <span><strong>2.</strong> Screen par double-click karke khud RDP / files kholo aur screen par click karke seedha keyboard se type karo</span>
           <span>•</span>
-          <span><strong>Step 3:</strong> Right side me Name dalo &rarr; <strong>Save Workflow</strong> &rarr; <strong>Dry-Run / Live Test</strong> karo!</span>
+          <span><strong>3.</strong> Jab steps save karne hon tab <strong>Record Mode: ON</strong> karein ya neeche <strong>Instructions Converter</strong> use karein!</span>
         </div>
       </header>
 
       {/* ── LEFT 7 COLS: INTERACTIVE RDP + RECORDING VIEWPORT ── */}
-      <section className="col-span-12 xl:col-span-7 flex flex-col gap-4" aria-label="Interactive RDP Screen and Recorder">
+      <section className="col-span-12 xl:col-span-7 flex flex-col gap-4" aria-label="Interactive Linux Desktop and RDP Screen">
         <div className="rounded-lg bg-white dark:bg-[#0F172A] border border-borderColor dark:border-[#1E293B] shadow p-4">
           <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#E2E8F0] dark:border-[#1E293B]">
             <div className="flex items-center gap-2">
               <Monitor className="w-5 h-5 text-[#2563EB]" aria-hidden="true" />
               <h2 className="font-bold text-sm md:text-base">
-                1. Show &amp; Record — Live Interactive Linux RDP
+                1. Virtual Linux Desktop &amp; Manual RDP Screen
               </h2>
             </div>
 
             <div className="flex items-center gap-2 flex-wrap">
-              <label htmlFor="studio-server-select" className="sr-only">
-                Target Server
-              </label>
-              <select
-                id="studio-server-select"
-                value={selectedServerId}
-                onChange={(e) => setSelectedServerId(e.target.value)}
-                disabled={Boolean(sessionId) || isReplaying}
-                className="h-8 px-2.5 rounded border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#1E293B] text-xs font-semibold"
-              >
-                {servers.length === 0 && <option value="">No Servers Found</option>}
-                {servers.map((srv) => (
-                  <option key={srv.id} value={String(srv.id)}>
-                    {srv.server_name} ({srv.server_ip || srv.shortcut_name})
-                  </option>
-                ))}
-              </select>
-
-              <label className="inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={autoLogin}
-                  onChange={(e) => setAutoLogin(e.target.checked)}
-                  disabled={Boolean(sessionId)}
-                  className="accent-[#2563EB]"
-                />
-                Auto VYNAUTO Login
-              </label>
-
               {!sessionId ? (
-                <Button
-                  size="sm"
-                  className="h-8 bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold"
-                  onClick={handleStartInteractiveRdp}
-                  disabled={isConnectingRdp || isReplaying || !selectedServerId}
-                >
-                  <Play className="w-3.5 h-3.5 mr-1" />
-                  {isConnectingRdp ? "Connecting..." : "Connect Interactive RDP"}
-                </Button>
+                <>
+                  <Button
+                    size="sm"
+                    className="h-8 bg-[#059669] hover:bg-[#047857] text-white text-xs font-bold shadow-sm"
+                    onClick={() => handleStartInteractiveRdp("desktop")}
+                    disabled={isConnectingRdp || isReplaying}
+                  >
+                    <Home className="w-3.5 h-3.5 mr-1.5" />
+                    {isConnectingRdp ? "Opening Desktop..." : "Open Linux Desktop Home"}
+                  </Button>
+
+                  <select
+                    id="studio-server-select"
+                    aria-label="Target Server"
+                    value={selectedServerId}
+                    onChange={(e) => setSelectedServerId(e.target.value)}
+                    disabled={isReplaying}
+                    className="h-8 px-2 rounded border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#1E293B] text-xs font-semibold max-w-[190px]"
+                  >
+                    {servers.length === 0 && <option value="">No Servers Found</option>}
+                    {servers.map((srv) => (
+                      <option key={srv.id} value={String(srv.id)}>
+                        {srv.server_name} ({srv.server_ip || srv.shortcut_name})
+                      </option>
+                    ))}
+                  </select>
+
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-8 text-xs font-bold text-[#2563EB] border-[#BFDBFE]"
+                    onClick={() => handleStartInteractiveRdp("rdp")}
+                    disabled={isConnectingRdp || isReplaying || !selectedServerId}
+                    title="Directly open selected RDP without auto-clicking anything"
+                  >
+                    <Play className="w-3 h-3 mr-1" /> Direct RDP
+                  </Button>
+                </>
               ) : (
-                <Button
-                  size="sm"
-                  className="h-8 bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-bold"
-                  onClick={handleCloseInteractiveRdp}
-                >
-                  <Square className="w-3.5 h-3.5 mr-1 fill-current" />
-                  Disconnect RDP
-                </Button>
+                <>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-8 text-xs font-bold"
+                    onClick={() => sendStudioAction({ type: "show_desktop" })}
+                    title="Return to Linux Desktop Home icons"
+                  >
+                    <Home className="w-3.5 h-3.5 mr-1 text-[#059669]" /> Desktop Home
+                  </Button>
+
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-8 text-xs font-bold text-[#D97706] border-[#FDE68A]"
+                    onClick={() => sendStudioAction({ type: "disconnect_rdp" })}
+                    title="Disconnect only active RDP window and stay on Linux Desktop"
+                  >
+                    <Power className="w-3.5 h-3.5 mr-1" /> Disconnect RDP
+                  </Button>
+
+                  <Button
+                    size="sm"
+                    className="h-8 bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-bold"
+                    onClick={handleCloseInteractiveRdp}
+                  >
+                    <Square className="w-3.5 h-3.5 mr-1 fill-current" /> Close Workspace
+                  </Button>
+                </>
               )}
             </div>
           </div>
 
-          {/* Interactive Toolbar (Only active during RDP session / builder) */}
+          {/* Interactive Toolbar (Keyboard + Mouse + Record Controls) */}
           <div className="flex flex-wrap items-center justify-between gap-2 py-2.5 border-b border-[#E2E8F0] dark:border-[#1E293B] text-xs">
             <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                aria-pressed={isDirectKeyboardOn}
+                onClick={() => setIsDirectKeyboardOn((v) => !v)}
+                className={`inline-flex items-center gap-1.5 px-2.5 h-7 rounded font-bold border transition ${
+                  isDirectKeyboardOn
+                    ? "bg-[#ECFDF5] text-[#059669] border-[#6EE7B7] dark:bg-[#064E3B]/50 dark:text-[#34D399]"
+                    : "bg-[#F8FAFC] text-[#475569] border-[#CBD5E1] dark:bg-[#1E293B] dark:text-[#CBD5E1]"
+                }`}
+                title="When ON, click the screen and type directly with your physical keyboard"
+              >
+                <Keyboard className="w-3.5 h-3.5" />
+                {isDirectKeyboardOn ? "Direct Keyboard: ON" : "Direct Keyboard: OFF"}
+              </button>
+
               <button
                 type="button"
                 aria-pressed={isRecordMode}
@@ -856,7 +1113,7 @@ export default function RpaAutomationStudioPage() {
               </button>
 
               <div className="inline-flex rounded border border-[#CBD5E1] dark:border-[#334155] overflow-hidden">
-                {(["click", "dblclick", "rightclick"] as const).map((k) => (
+                {(["auto", "click", "dblclick", "rightclick"] as const).map((k) => (
                   <button
                     key={k}
                     type="button"
@@ -868,14 +1125,14 @@ export default function RpaAutomationStudioPage() {
                         : "bg-white dark:bg-[#0F172A] text-[#475569] dark:text-[#CBD5E1]"
                     }`}
                   >
-                    {k === "click" ? "Single Click" : k === "dblclick" ? "Double Click" : "Right Click"}
+                    {k === "auto" ? "Auto (1x/2x)" : k === "click" ? "1x Click" : k === "dblclick" ? "2x Click" : "Right"}
                   </button>
                 ))}
               </div>
             </div>
 
             <div className="flex items-center gap-1.5 flex-wrap">
-              {(["Return", "Tab", "Escape", "Ctrl+M", "Ctrl+A", "F1"] as const).map((k) => (
+              {(["Return", "Tab", "Escape", "Ctrl+M", "Ctrl+A", "Alt+F4", "F1"] as const).map((k) => (
                 <button
                   key={k}
                   type="button"
@@ -899,7 +1156,7 @@ export default function RpaAutomationStudioPage() {
               onKeyDown={(e) => {
                 if (e.key === "Enter" && sessionId) handleSendTextToRdp();
               }}
-              placeholder="Type text to send to active RDP field (e.g. 01/12/26)..."
+              placeholder="Optional: Type bulk text or click screen below to type directly with keyboard..."
               className="flex-1 min-w-[200px] h-8 px-2.5 rounded border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#1E293B] text-xs"
             />
             <Button
@@ -927,16 +1184,31 @@ export default function RpaAutomationStudioPage() {
             </div>
           </div>
 
-          {/* 16:9 Live Remote Viewport */}
-          <div className="mt-3 relative rounded-lg overflow-hidden bg-[#020617] border border-[#1E293B] aspect-video flex items-center justify-center">
+          {/* 16:9 Live Remote Viewport (Focusable for Real Direct Keyboard Input) */}
+          <div
+            ref={viewportRef}
+            tabIndex={0}
+            onFocus={() => setScreenFocused(true)}
+            onBlur={() => setScreenFocused(false)}
+            onKeyDown={handleRemoteKeyDown}
+            aria-label="Virtual Linux and RDP Desktop Screen — Click inside to control mouse and type directly"
+            className={`mt-3 relative rounded-lg overflow-hidden bg-[#020617] border-2 outline-none aspect-video flex items-center justify-center transition ${
+              screenFocused && sessionId ? "border-[#38BDF8]" : "border-[#1E293B]"
+            }`}
+          >
             {screenImage ? (
               <div className="relative w-full h-full">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   ref={imgRef}
                   src={screenImage}
-                  alt="Live interactive RDP screen"
+                  alt="Live Linux Desktop & RDP screen"
+                  draggable={false}
+                  onMouseDown={handleScreenMouseDown}
+                  onMouseUp={handleScreenMouseUp}
                   onClick={handleRemoteScreenClick}
+                  onContextMenu={handleRemoteContextMenu}
+                  onWheel={handleRemoteWheel}
                   className={`w-full h-full object-fill select-none ${
                     sessionId ? "cursor-crosshair" : "cursor-default"
                   }`}
@@ -950,24 +1222,28 @@ export default function RpaAutomationStudioPage() {
                     }}
                   />
                 )}
-                <div className="pointer-events-none absolute bottom-2 left-2 px-2 py-0.5 rounded bg-[#0F172A]/85 text-[#E2E8F0] text-[10px] font-mono">
-                  {sessionId
-                    ? `LIVE INTERACTIVE (1360x768) • ${isRecordMode ? "CLICK = RECORD STEP" : "VIEW & CONTROL"}`
-                    : isReplaying
-                    ? `LIVE TEST REPLAY • ${replayStatusText}`
-                    : "LAST FRAME"}
+                <div className="pointer-events-none absolute bottom-2 left-2 px-2 py-0.5 rounded bg-[#0F172A]/85 text-[#E2E8F0] text-[10px] font-mono flex items-center gap-2">
+                  <span>
+                    {sessionId
+                      ? screenFocused && isDirectKeyboardOn
+                        ? "⌨️ KEYBOARD ACTIVE — Type anything directly! (1x/2x/Right click/Scroll)"
+                        : "🖱️ CLICK INSIDE SCREEN TO TYPE • Auto 1x/2x/Right Click"
+                      : isReplaying
+                      ? `LIVE TEST REPLAY • ${replayStatusText}`
+                      : "LAST FRAME"}
+                  </span>
                 </div>
               </div>
             ) : (
               <div className="text-center px-6 py-10 max-w-md">
-                <MousePointerClick className="w-10 h-10 text-[#38BDF8] mx-auto mb-3 opacity-80" />
+                <Home className="w-10 h-10 text-[#34D399] mx-auto mb-3 opacity-85" />
                 <p className="text-sm font-bold text-[#F8FAFC]">
                   {isConnectingRdp || isReplaying
-                    ? "Connecting to Linux Xvfb + FreeRDP session..."
-                    : "Click 'Connect Interactive RDP' to click & record steps directly on the remote screen"}
+                    ? "Starting Virtual Linux Desktop / RDP Session..."
+                    : "Click 'Open Linux Desktop Home' to open your Clean Linux Desktop"}
                 </p>
                 <p className="text-xs text-[#94A3B8] mt-1.5">
-                  Browser clicks automatically map to Linux (1360x768) via xdotool + capture OCR text labels into editable steps on the right.
+                  ZERO auto-clicks! Aapke Linux Desktop par aapki saari .rdp shortcuts aur files dikhengi — khud double-click karke RDP connect karein aur keyboard/mouse se kuchh bhi karein.
                 </p>
               </div>
             )}
@@ -1029,6 +1305,122 @@ export default function RpaAutomationStudioPage() {
                 )}
               </div>
             </div>
+          </div>
+        </div>
+
+        {/* ── LINUX DESKTOP FILES & .RDP SHORTCUTS MANAGER ── */}
+        <div className="rounded-lg bg-white dark:bg-[#0F172A] border border-borderColor dark:border-[#1E293B] shadow p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-3 border-b border-[#E2E8F0] dark:border-[#1E293B]">
+            <div className="flex items-center gap-2">
+              <FolderOpen className="w-5 h-5 text-[#D97706]" aria-hidden="true" />
+              <h2 className="font-bold text-sm md:text-base">
+                Linux Desktop Files &amp; .rdp Shortcuts (Decide What Stays on Desktop)
+              </h2>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                ref={fileUploadRef}
+                type="file"
+                onChange={handleUploadDesktopFile}
+                className="hidden"
+              />
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7 text-xs font-bold"
+                onClick={() => fileUploadRef.current?.click()}
+              >
+                <Upload className="w-3.5 h-3.5 mr-1" /> Upload File to Linux
+              </Button>
+            </div>
+          </div>
+
+          {/* Add New .rdp Shortcut */}
+          <div className="p-2.5 mb-3 rounded bg-[#F8FAFC] dark:bg-[#0B1120] border border-[#E2E8F0] dark:border-[#1E293B]">
+            <div className="text-[11px] font-bold text-[#475569] dark:text-[#94A3B8] mb-2 flex items-center gap-1">
+              <FilePlus className="w-3.5 h-3.5 text-[#2563EB]" /> Create New .rdp Shortcut on Linux Desktop:
+            </div>
+            <div className="grid grid-cols-12 gap-1.5">
+              <input
+                type="text"
+                value={newRdpName}
+                onChange={(e) => setNewRdpName(e.target.value)}
+                placeholder="Shortcut Name (e.g. Dealer4)"
+                className="col-span-6 sm:col-span-3 h-7 px-2 rounded border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#1E293B] text-[11px]"
+              />
+              <input
+                type="text"
+                value={newRdpHost}
+                onChange={(e) => setNewRdpHost(e.target.value)}
+                placeholder="IP Address (e.g. 103.74.65.30)"
+                className="col-span-6 sm:col-span-3 h-7 px-2 rounded border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#1E293B] text-[11px]"
+              />
+              <input
+                type="text"
+                value={newRdpPort}
+                onChange={(e) => setNewRdpPort(e.target.value)}
+                placeholder="Port (3389)"
+                className="col-span-4 sm:col-span-2 h-7 px-2 rounded border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#1E293B] text-[11px]"
+              />
+              <input
+                type="text"
+                value={newRdpUser}
+                onChange={(e) => setNewRdpUser(e.target.value)}
+                placeholder="Username"
+                className="col-span-8 sm:col-span-2 h-7 px-2 rounded border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#1E293B] text-[11px]"
+              />
+              <Button
+                size="sm"
+                className="col-span-12 sm:col-span-2 h-7 bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[11px] font-bold"
+                onClick={handleCreateRdpShortcut}
+                disabled={isCreatingRdp}
+              >
+                {isCreatingRdp ? "Adding..." : "+ Add .rdp"}
+              </Button>
+            </div>
+          </div>
+
+          {/* Toggle Which Items Appear on Linux Desktop Home */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-44 overflow-y-auto pr-1">
+            {[...desktopRdpFiles, ...desktopUserFiles].map((item) => (
+              <div
+                key={item.id}
+                className="px-2.5 py-1.5 rounded border border-[#E2E8F0] dark:border-[#1E293B] bg-[#F8FAFC] dark:bg-[#0B1120] flex items-center justify-between gap-2 text-xs"
+              >
+                <label className="inline-flex items-center gap-2 min-w-0 cursor-pointer flex-1">
+                  <input
+                    type="checkbox"
+                    checked={item.pinnedOnDesktop}
+                    onChange={() => handleToggleDesktopPin(item)}
+                    className="accent-[#059669]"
+                    title="Show or hide this icon on Linux Desktop Home"
+                  />
+                  <span className="truncate font-semibold" title={item.name}>
+                    {item.kind === "rdp" ? "🖥️" : "📄"} {item.displayName}
+                  </span>
+                </label>
+                <div className="flex items-center gap-1 flex-shrink-0">
+                  {item.kind === "rdp" && sessionId && (
+                    <button
+                      type="button"
+                      onClick={() => sendStudioAction({ type: "launch_rdp", shortcut: item.name, serverId: item.serverId })}
+                      className="px-1.5 py-0.5 rounded bg-[#2563EB] text-white text-[10px] font-bold hover:bg-[#1D4ED8]"
+                      title="Open this RDP inside Linux screen"
+                    >
+                      Open
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteDesktopItem(item)}
+                    className="p-1 text-[#DC2626] hover:bg-[#FEF2F2] dark:hover:bg-[#450A0A] rounded"
+                    aria-label={`Delete ${item.name}`}
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+            ))}
           </div>
         </div>
 
