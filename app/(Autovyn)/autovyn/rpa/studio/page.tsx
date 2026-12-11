@@ -27,6 +27,8 @@ import {
   History,
   Home,
   Keyboard,
+  Maximize2,
+  Minimize2,
   Monitor,
   MousePointerClick,
   Play,
@@ -213,11 +215,13 @@ export default function RpaAutomationStudioPage() {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [isConnectingRdp, setIsConnectingRdp] = useState<boolean>(false);
   const [isRecordMode, setIsRecordMode] = useState<boolean>(false);
+  const [isExpandedScreen, setIsExpandedScreen] = useState<boolean>(false);
   const [isDirectKeyboardOn, setIsDirectKeyboardOn] = useState<boolean>(true);
   const [screenFocused, setScreenFocused] = useState<boolean>(false);
   const [clickKind, setClickKind] = useState<"auto" | "click" | "dblclick" | "rightclick">("auto");
   const [screenImage, setScreenImage] = useState<string | null>(null);
   const [cursorInfo, setCursorInfo] = useState<{ x: number; y: number; kind?: string } | null>(null);
+  const cursorFlashTimerRef = useRef<any>(null);
   const [studioLogs, setStudioLogs] = useState<string[]>([]);
   const [typeInputValue, setTypeInputValue] = useState<string>("");
   const [waitPromptText, setWaitPromptText] = useState<string>("PrintView");
@@ -456,13 +460,19 @@ export default function RpaAutomationStudioPage() {
     }
   };
 
+  const flashCursor = (pt: { x: number; y: number; kind?: string }) => {
+    setCursorInfo(pt);
+    if (cursorFlashTimerRef.current) clearTimeout(cursorFlashTimerRef.current);
+    cursorFlashTimerRef.current = setTimeout(() => setCursorInfo(null), 550);
+  };
+
   // Smart Mouse Handler: Single-Click vs Double-Click automatically like Windows!
   const handleRemoteScreenClick = (e: React.MouseEvent<HTMLImageElement>) => {
     if (viewportRef.current) viewportRef.current.focus();
     if (!sessionId) return;
     const pt = mapCoords(e.clientX, e.clientY);
     if (!pt) return;
-    setCursorInfo({ x: pt.x, y: pt.y, kind: clickKind });
+    flashCursor({ x: pt.x, y: pt.y, kind: clickKind });
 
     if (clickKind !== "auto") {
       sendStudioAction({ type: clickKind, x: pt.x, y: pt.y });
@@ -472,7 +482,7 @@ export default function RpaAutomationStudioPage() {
     if (clickTimerRef.current) {
       clearTimeout(clickTimerRef.current);
       clickTimerRef.current = null;
-      setCursorInfo({ x: pt.x, y: pt.y, kind: "dblclick" });
+      flashCursor({ x: pt.x, y: pt.y, kind: "dblclick" });
       sendStudioAction({ type: "dblclick", x: pt.x, y: pt.y });
       return;
     }
@@ -480,7 +490,7 @@ export default function RpaAutomationStudioPage() {
     clickTimerRef.current = setTimeout(() => {
       clickTimerRef.current = null;
       sendStudioAction({ type: "click", x: pt.x, y: pt.y });
-    }, 210);
+    }, 220);
   };
 
   const handleRemoteContextMenu = async (e: React.MouseEvent<HTMLImageElement>) => {
@@ -924,14 +934,14 @@ export default function RpaAutomationStudioPage() {
   };
 
   return (
-    <main className="grid grid-cols-12 gap-4 pb-12 text-[#0F172A] dark:text-[#F8FAFC]">
+    <main className="grid grid-cols-12 gap-3 pb-12 w-full max-w-full overflow-x-hidden text-[#0F172A] dark:text-[#F8FAFC]">
       {/* Accessible live status announcements */}
       <div className="sr-only" role="status" aria-live="polite">
         {statusAnnouncement}
       </div>
 
       {/* ── HEADER ── */}
-      <header className="col-span-12">
+      <header className="col-span-12 min-w-0">
         <div className="rounded-t bg-header dark:bg-[#0B1120] px-4 md:px-6 py-3 border border-[#1E3A8A] dark:border-[#1E293B]">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div className="flex items-center gap-3">
@@ -1015,18 +1025,31 @@ export default function RpaAutomationStudioPage() {
         </div>
       </header>
 
-      {/* ── LEFT 7 COLS: INTERACTIVE RDP + RECORDING VIEWPORT ── */}
-      <section className="col-span-12 xl:col-span-7 flex flex-col gap-4" aria-label="Interactive Linux Desktop and RDP Screen">
-        <div className="rounded-lg bg-white dark:bg-[#0F172A] border border-borderColor dark:border-[#1E293B] shadow p-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#E2E8F0] dark:border-[#1E293B]">
-            <div className="flex items-center gap-2">
-              <Monitor className="w-5 h-5 text-[#2563EB]" aria-hidden="true" />
-              <h2 className="font-bold text-sm md:text-base">
+      {/* ── LEFT: INTERACTIVE RDP + RECORDING VIEWPORT ── */}
+      <section
+        className={`col-span-12 ${isExpandedScreen ? "" : "xl:col-span-7"} min-w-0 flex flex-col gap-4`}
+        aria-label="Interactive Linux Desktop and RDP Screen"
+      >
+        <div className="rounded-lg bg-white dark:bg-[#0F172A] border border-borderColor dark:border-[#1E293B] shadow p-3 md:p-4 min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E2E8F0] dark:border-[#1E293B]">
+            <div className="flex items-center gap-2 min-w-0">
+              <Monitor className="w-5 h-5 text-[#2563EB] flex-shrink-0" aria-hidden="true" />
+              <h2 className="font-bold text-sm md:text-base truncate">
                 1. Virtual Linux Desktop &amp; Manual RDP Screen
               </h2>
             </div>
 
-            <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-8 px-2 text-xs font-bold"
+                onClick={() => setIsExpandedScreen((v) => !v)}
+                title={isExpandedScreen ? "Compact split view" : "Expand screen full width"}
+              >
+                {isExpandedScreen ? <Minimize2 className="w-3.5 h-3.5 mr-1" /> : <Maximize2 className="w-3.5 h-3.5 mr-1" />}
+                {isExpandedScreen ? "Split View" : "Expand Screen"}
+              </Button>
               {!sessionId ? (
                 <>
                   <Button
@@ -1204,6 +1227,24 @@ export default function RpaAutomationStudioPage() {
             </div>
           </div>
 
+          {/* Status Bar cleanly ABOVE the viewport so Linux Taskbar is never covered */}
+          <div className="mt-2.5 px-2.5 py-1 rounded bg-[#0F172A] text-[#E2E8F0] text-[11px] font-mono flex flex-wrap items-center justify-between gap-2">
+            <span>
+              {sessionId
+                ? screenFocused && isDirectKeyboardOn
+                  ? "⌨️ KEYBOARD LOCKED TO SCREEN — Type directly! (Single/Double/Right Click & Scroll work)"
+                  : "🖱️ Click inside screen below to type & control (Desktop icons open with Double-Click)"
+                : isReplaying
+                ? `LIVE TEST REPLAY • ${replayStatusText}`
+                : "Ready — Click 'Open Linux Desktop Home'"}
+            </span>
+            {cursorInfo && (
+              <span className="text-[#38BDF8]">
+                ({cursorInfo.x}, {cursorInfo.y}) {cursorInfo.kind}
+              </span>
+            )}
+          </div>
+
           {/* 16:9 Live Remote Viewport (Focusable for Real Direct Keyboard Input) */}
           <div
             ref={viewportRef}
@@ -1212,7 +1253,7 @@ export default function RpaAutomationStudioPage() {
             onBlur={() => setScreenFocused(false)}
             onKeyDown={handleRemoteKeyDown}
             aria-label="Virtual Linux and RDP Desktop Screen — Click inside to control mouse and type directly"
-            className={`mt-3 relative rounded-lg overflow-hidden bg-[#020617] border-2 outline-none aspect-video flex items-center justify-center transition ${
+            className={`mt-1.5 relative rounded-lg overflow-hidden bg-[#020617] border-2 outline-none aspect-video flex items-center justify-center transition ${
               screenFocused && sessionId ? "border-[#38BDF8]" : "border-[#1E293B]"
             }`}
           >
@@ -1235,24 +1276,13 @@ export default function RpaAutomationStudioPage() {
                 />
                 {cursorInfo && (
                   <div
-                    className="pointer-events-none absolute w-4 h-4 -ml-2 -mt-2 rounded-full border-2 border-[#38BDF8] bg-[#38BDF8]/25 shadow"
+                    className="pointer-events-none absolute w-5 h-5 -ml-2.5 -mt-2.5 rounded-full border-2 border-[#38BDF8] bg-[#38BDF8]/30 shadow"
                     style={{
                       left: `${(cursorInfo.x / 1360) * 100}%`,
                       top: `${(cursorInfo.y / 768) * 100}%`,
                     }}
                   />
                 )}
-                <div className="pointer-events-none absolute bottom-2 left-2 px-2 py-0.5 rounded bg-[#0F172A]/85 text-[#E2E8F0] text-[10px] font-mono flex items-center gap-2">
-                  <span>
-                    {sessionId
-                      ? screenFocused && isDirectKeyboardOn
-                        ? "⌨️ KEYBOARD ACTIVE — Type anything directly! (1x/2x/Right click/Scroll)"
-                        : "🖱️ CLICK INSIDE SCREEN TO TYPE • Auto 1x/2x/Right Click"
-                      : isReplaying
-                      ? `LIVE TEST REPLAY • ${replayStatusText}`
-                      : "LAST FRAME"}
-                  </span>
-                </div>
               </div>
             ) : (
               <div className="text-center px-6 py-10 max-w-md">
@@ -1489,10 +1519,13 @@ export default function RpaAutomationStudioPage() {
         </div>
       </section>
 
-      {/* ── RIGHT 5 COLS: STEP CARDS BUILDER + SAVED WORKFLOWS + RUN HISTORY ── */}
-      <section className="col-span-12 xl:col-span-5 flex flex-col gap-4" aria-label="Step Builder and Saved Workflows">
+      {/* ── RIGHT: STEP CARDS BUILDER + SAVED WORKFLOWS + RUN HISTORY ── */}
+      <section
+        className={`col-span-12 ${isExpandedScreen ? "" : "xl:col-span-5"} min-w-0 flex flex-col gap-4`}
+        aria-label="Step Builder and Saved Workflows"
+      >
         {/* Step Builder & Save Card */}
-        <div className="rounded-lg bg-white dark:bg-[#0F172A] border border-borderColor dark:border-[#1E293B] shadow p-4">
+        <div className="rounded-lg bg-white dark:bg-[#0F172A] border border-borderColor dark:border-[#1E293B] shadow p-3 md:p-4 min-w-0">
           <div className="flex items-center justify-between gap-2 pb-2 mb-3 border-b border-[#E2E8F0] dark:border-[#1E293B]">
             <h2 className="font-bold text-sm md:text-base">
               3. Workflow Steps Builder ({steps.length})
